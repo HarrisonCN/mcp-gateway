@@ -1,6 +1,6 @@
 # MCP Gateway 17.x 维护计划
 
-更新时间：2026-11-06。本轮基线为 `17.0.4`，main `fea408f1b8fef1b385276876bcc57bf50e81e04f`。
+更新时间：2026-11-29。本轮基线为 `17.0.7`（npm `latest` / `next`），main `817f2b6aef469ab557b9642bfaee6c5413d78b86`。
 以当前源码、开放 PR、CI 和 [release gates](release-gates.md) 为依据。
 目标版本是范围，不是已发布承诺；每项独立验收并更新状态。
 
@@ -22,7 +22,7 @@
 | G17-003 / 17.2 | Motionary 17.x 互通和提案审计 | P1 | 固定双方版本；工具发现、Scene v3 校验、提案、失败回传与取消可重复；租户不混淆，requestId 可匹配 lineage，未经人确认不写入 Motionary 工程 | 待双方基础修复通过 |
 | G17-004 / 17.3 | 运维诊断与恢复证据 | P1 | 对既有健康检查 / readiness / 指标补充可复现故障场景；热重载失败保留旧配置，敏感值不进入日志；Redis 分区与恢复报告包含失败模式和恢复时间 | 待 G17-002 通过 |
 | G17-005 / 17.4（条件） | 已公布 MCP 修订与 SDK 兼容收尾 | P1 | 依据官方规范逐项核对尚未完成的 MRTR / tasks / 上游新协议支持；先列明确支持矩阵，再实现有测试的兼容增量；JS / Python / Kotlin 等客户端契约验证 | 需先做协议范围复核 |
-| 持续维护 / 17.x patch | 依赖与供应链 | P1 | 分别审查现有 Dependabot PR #236（Kotlin Gradle）与 #237（Actions），验证 runner / 构建兼容再合并；不在本轮重复修改它们；审计及包 / 镜像检查继续阻断 | 待独立审核 |
+| 持续维护 / 17.x patch | 依赖与供应链 | P1 | 分别审查 Dependabot PR，验证 runner / 构建兼容再合并；审计及包 / 镜像检查继续阻断 | 2026-11-29：#236、#254、#268、#269、#271、#272 已合并；#253 因 CI 拉取镜像受限待重跑；见下方“依赖维护（2026-11-29）” |
 | G17-006 / 17.0.2 | 依赖安全公告（10/21 起 PR CI 的 audit / Trivy 阻断） | P0 | undici、body-parser、qs、ip-address、fast-uri 升级；zod 3 → 4（GHSA-mrhx-c7xc-m3w5，3.x 无补丁）且配置解析结果与 zod 3 逐字节一致；`npm audit --audit-level=high` 通过；完整测试、构建、文档检查、SDK 导出面与内核基准通过 | [PR #258](https://github.com/HarrisonCN/mcp-gateway/pull/258) 16 项检查全部通过，已合并至 `67d73cb7efb3d6f5c35a9e8eceec6783e22f553f`；17.0.2 发布 |
 | 独立验证轨道 | A / B / C 闸门 | P0 验证债务 | 按原标准运行专用硬件长稳、同机基线和独立外部评审；记录原始证据与签字；现有 17.0 所有者发布决定不被改写 | 等待硬件与外部评审条件 |
 
@@ -84,6 +84,22 @@
 - [PR #266](https://github.com/HarrisonCN/mcp-gateway/pull/266) 将 Kubernetes Secret 交由运维侧预置，并要求带 Prometheus 的 Compose 示例显式提供密钥。
   修复前新增的两项断言失败；修复后部署与 Service Link 两组测试共 10 项通过。部署 CI 校验空密钥会被拒绝，重复 apply 保留既有 Secret。
 - 下一项继续 G17-002 的传输断连与重连测试矩阵。
+
+## 依赖维护（2026-11-29）
+
+- 已合并：#268（Actions：upload-artifact v7、cosign-installer 4.1.3）、#271（express-rate-limit 8.7.5）、
+  #269（ws 8.23.0）、#272（开发依赖：MCP SDK 1.32.2、vitest 4.1.12 等）、#236（Kotlin gradle-wrapper 8.14.6）、
+  #254（okhttp mockwebserver 4.12.1）。每个 PR 都先更新到最新 main，所有检查通过后再合并。
+- #269 在 11/18 的 Node 24 失败已无法复现（当前锁文件的 `npm audit --audit-level=high` 通过）；#272 在 11/25 的
+  Redis AUTH / SELECT 时序用例失败，更新分支后的运行通过。
+- 开发依赖中的 hono 4.13.13 与 @hono/node-server 2.1.3（经 MCP SDK 引入，7 项中危公告）升级到 4.13.23 / 2.1.11，
+  `npm audit` 为 0。锁文件用 npm 11 生成，与 CI 和 Dependabot 一致，避免 `libc` 字段抖动。
+- 风险：CI 的 Redis 服务容器和镜像构建都从 `public.ecr.aws` 匿名拉取。2026-11-29 多个 job 因 `Data limit exceeded`
+  失败（#253 重跑一次后仍失败，与 PR 改动无关）。后续可为拉取配置认证或备用镜像源。
+- 本地（Node 22）`test/plugin-runtime-14-3-0.test.ts` 的 R3 内存上限用例在合并前后的 main 上都失败，CI（Node 24）通过；
+  与本轮依赖变更无关。
+- 17.0.6（A2A 任务容量、大小与速率限制，任务查询限定创建方）与 17.0.7（生产部署示例加固）已发布；本轮依赖更新均在
+  `package.json` 既有范围内，新安装即可获得，暂不单独发布 17.0.8。
 
 ## 每轮完成条件
 
