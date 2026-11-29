@@ -809,7 +809,17 @@ policy:
     pins:                      # server/tool → sha256 from GET /api/v1/admin/ops/tool-schemas
       motionary/render: "3f9a6c0d2b8e4f1a7c5d9e0b1a2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e"
     onDrift: block             # block (default) | audit
+  toolDescriptions:            # 17.1.0 — scan tool descriptions, detect description changes (rug pulls)
+    action: hide               # hide (default) | strip | flag
+    onChange: flag             # flag (default) | hide | allow
+    patterns: ["\\bid_rsa\\b"]
+    tools: ["fs/*"]            # default: every tool
 ```
+
+`policy.toolDescriptions` (17.1.0) runs on every tool list an upstream sends, before the tools are registered: a
+title, description or schema description that matches the prompt-injection detectors is hidden (not listed, not
+callable), stripped or flagged, and a description that changes after it was first listed is flagged or hidden. See the
+[tool description scanning guide](guides/tool-descriptions.md).
 
 **Rule conditions** (all must hold): `clients` (globs on client ids: `key:<name>`, `jwt:<sub>`, `oauth:<sub>`,
 `anonymous`), `servers`, `tools` (a pattern with `/` matches `<server>/<tool>`) and `args`, a list of matchers on
