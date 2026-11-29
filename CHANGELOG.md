@@ -9,7 +9,81 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [17.0.1] - 2026-10-18
+## [17.0.7] - 2026-11-08
+
+### Fixed
+- Production Compose, Kubernetes and Helm examples enable DNS rebinding protection, Host checks and authentication lockout.
+- The plain Kubernetes manifest references an existing Secret. Reapplying the manifest preserves its credentials.
+- The Prometheus Compose example requires an operator-supplied key for both services. When migrating from an older example, rotate any previously used placeholder key.
+
+## [17.0.6] - 2026-11-08
+
+### Fixed
+- A2A task creation now enforces capacity, size and rate limits. Authenticated task lookups are
+  restricted to the creating client, including when the Agent Card is public.
+
+## [17.0.5] - 2026-11-06
+
+### Fixed
+- Aborted and timed-out requests release their transport resources as soon as best-effort upstream cancellation
+  starts. A stalled cancellation notification no longer holds the original Streamable HTTP response open.
+- Streamable HTTP notifications and gateway replies now have a POST deadline using the upstream connection timeout.
+  The bound covers waiting for headers and reading error bodies. These control-message timeouts preserve the channel.
+- HTTP error response bodies remain tracked until consumed or abandoned, allowing cancellation and channel close to
+  abort a stalled body reader.
+
+## [17.0.4] - 2026-11-06
+
+### Fixed
+- An SSE upstream that stalls before returning HTTP response headers now fails with a caught startup timeout and
+  closes its request. Previously, the separate endpoint-readiness promise could reject before it had a handler,
+  terminating a Node.js process using the default unhandled-rejection policy.
+- The same startup deadline covers opening HTTP and waiting for the endpoint event. HTTP and content-type failures
+  retain their existing errors, and an established SSE stream remains usable after the startup deadline.
+
+## [17.0.3] - 2026-11-06
+
+### Fixed
+- Cancelling a queued request or reaching its deadline now frees its `maxQueue` entry immediately on stdio, SSE,
+  Streamable HTTP and WebSocket upstreams. A new call can take that place while the original in-flight call is still
+  running. Other waiters keep their FIFO order.
+- The gateway checks the remaining timeout after acquiring a concurrency slot. A tool whose deadline has already
+  passed returns the usual timeout error before any request reaches the upstream.
+
+## [17.0.2] - 2026-11-05
+
+Security maintenance release for the 17.x line: dependency advisories published after 17.0.1 had turned the blocking
+`npm audit` and Trivy checks red on every pull request. **17.0.1 was prepared but never published** (no tag, GitHub
+release, npm version or image), so 17.0.2 is the first release after 17.0.0 and also ships the 17.0.1 SSE fix below.
+
+### Security
+- **zod 3.25 → 4.6.7** (GHSA-mrhx-c7xc-m3w5, high: memory exhaustion while validating oversized constrained
+  collections; no 3.x release is patched). The config schemas were migrated without changing what they accept or
+  produce: every config in `docs/`, `examples/` and the READMEs, plus each feature section given as `{}`, parses to the
+  same output as under zod 3 (377 inputs, schema v13 and the v12 migration reader). Object defaults use `.prefault()`
+  so nested defaults are still applied (zod 4's `.default()` no longer parses its value), and single-argument
+  `z.record()` calls name their key schema.
+- undici 6.29.0 → 6.29.1 (GHSA-4qv8-2p9j-2685, GHSA-xjj6-f33q-929c, GHSA-2m5v-pch6-74hx, GHSA-qrxm-fqhp-jwvm,
+  GHSA-9fm3-97px-rjf6), body-parser 1.20.8 → 1.20.9 (GHSA-27r3-jxmh-p828); qs, ip-address and fast-uri lockfile
+  updates (moderate).
+
+### Changed
+- Config errors other than a missing required value ("Required", unchanged) use zod 4's wording, e.g.
+  `Invalid option: expected one of "stdio"|"sse"|…` instead of `Invalid enum value. Expected 'stdio' | …`. Exact
+  error texts are not part of the frozen surface (docs/v17/freeze.md).
+- The exported config schemas (`RegionsSchema`, `DlpSchema`, … — names unchanged, `api/exports-surface.json`) are
+  zod 4 schemas: `.parse()` / `.safeParse()` behave as before, but they can no longer be composed into a caller's own
+  zod 3 schema. Plugin `configSchema` values are still accepted from zod 3 or 4 (any object with `safeParse`).
+- `bench/baseline.json`: `modules` / `moduleKb` re-based (+85 modules, +699 KB per profile) — zod 4 evaluates its 64
+  locale modules from every public entry point. Measured on one machine against 17.0.1: about +40 ms import time and
+  +15 MB RSS. Timing and memory baselines are unchanged.
+
+### Fixed
+- An API key whose `${VAR}` reference is unset again reports `references environment variable … which is not set`
+  under zod 4 (the check runs as a refinement inside the key union; expansion runs after it) instead of a bare
+  `Invalid input`.
+
+## [17.0.1] - 2026-10-18 (not published; shipped in 17.0.2)
 
 Compatible maintenance release for the 17.x line. Existing dedicated-hardware and external-review work remains open.
 
