@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `policy.toolDescriptions` (opt-in): scans every tool list an upstream sends, before the tools are registered, for
+  prompt injection in tool titles, descriptions and schema descriptions (tool poisoning), using the
+  `policy.outputFilter` detectors plus custom `patterns`. A tool with a finding is hidden (default; not listed and not
+  callable, even with an explicit `server`), stripped (`[filtered]`) or flagged. A description set that changes after
+  the tool was first listed (a rug pull, e.g. through `notifications/tools/list_changed`) is flagged (default) or
+  hidden while it differs. `GET /api/v1/admin/ops/tool-descriptions` reports findings, changes and hidden tools; a hot
+  reload re-applies the policy to the lists already received. See docs/guides/tool-descriptions.md.
+
 ## [17.0.7] - 2026-11-08
 
 ### Fixed

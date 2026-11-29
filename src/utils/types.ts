@@ -541,6 +541,29 @@ export interface ToolPolicyConfig {
   outputFilter?: OutputFilterConfig;
   /** 15.3.0-canary.0: tool schema governance — `outputSchema` validation and schema pins. */
   toolSchemas?: ToolSchemasConfig;
+  /** 17.1.0: scan tool descriptions for prompt injection and detect description changes (rug pulls). */
+  toolDescriptions?: ToolDescriptionsConfig;
+}
+
+/** 17.1.0: `policy.toolDescriptions`. */
+export interface ToolDescriptionsConfig {
+  enabled?: boolean;
+  /**
+   * A tool whose title, description or schema descriptions match a detector: `hide` (default — not listed, not
+   * callable), `strip` (each match replaced with `[filtered]`) or `flag` (unchanged). All three are logged and counted.
+   */
+  action?: 'flag' | 'strip' | 'hide';
+  /** Use the built-in prompt-injection detectors of `policy.outputFilter` (default true). */
+  builtins?: boolean;
+  /** Extra regexes (case-insensitive). */
+  patterns?: string[];
+  /** Only these tools (globs, `<server>/<tool>` allowed). Default: all. */
+  tools?: string[];
+  /**
+   * A tool whose description set changed after it was first listed in this process: `flag` (default, logged and
+   * counted), `hide` (kept out of the catalog while it differs) or `allow`.
+   */
+  onChange?: 'allow' | 'flag' | 'hide';
 }
 
 /** 15.3.0-canary.0: `policy.toolSchemas`. */

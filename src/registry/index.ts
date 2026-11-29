@@ -29,9 +29,25 @@ export class ServerRegistry extends EventEmitter {
    */
   private staged = new Set<string>();
   private healthCheckInterval?: NodeJS.Timeout;
+  /** 17.1.0: tool lists as received (before the guard and the `tools` filter), to re-apply a changed guard. */
+  private received = new Map<string, ToolInfo[]>();
+  /** 17.1.0: `policy.toolDescriptions` — rewrites or drops tools of a received list before they are stored. */
+  private toolGuard?: (serverId: string, tools: ToolInfo[]) => ToolInfo[];
+  /** 17.1.0: tools the guard left out (server id → names): not listed and not callable, even with an explicit server. */
+  private guardHidden = new Map<string, Set<string>>();
 
   constructor(private readonly healthCheckMs = 30_000) {
     super();
+  }
+
+  /** 17.1.0: install the tool list guard (`policy.toolDescriptions`); applied to every list stored after this call. */
+  setToolGuard(guard: ((serverId: string, tools: ToolInfo[]) => ToolInfo[]) | undefined): void {
+    this.toolGuard = guard;
+  }
+
+  /** 17.1.0: re-apply the guard to the lists already received (after `policy.toolDescriptions` changed on a reload). */
+  reapplyToolGuard(): void {
+    for (const [serverId, tools] of [...this.received]) if (this.servers.has(serverId)) this.setTools(serverId, tools);
   }
 
   // ─── Registration ───────────────────────────────────────────────────────────
@@ -64,6 +80,8 @@ export class ServerRegistry extends EventEmitter {
     this.health.delete(serverId);
     this.tools.delete(serverId);
     this.replicaTools.delete(serverId);
+    this.received.delete(serverId);
+    this.guardHidden.delete(serverId);
     this.catalogs.delete(serverId);
     logger.info(`Unregistered MCP server: ${serverId}`);
     if (!wasStaged) this.emit('unregistered', serverId);
@@ -141,7 +159,19 @@ export class ServerRegistry extends EventEmitter {
    * Only exposed tools are kept, so discovery, routing and counts never see
    * filtered ones.
    */
-  setTools(serverId: string, all: ToolInfo[]): void {
+  setTools(serverId: string, received: ToolInfo[]): void {
+    this.received.set(serverId, received);
+    // 17.1.0: the guard sees only the tools the server's `tools` filter exposes (a replica: its primary's filter)
+    const owner = this.servers.get(serverId)?.replicaOf ?? serverId;
+    let all = received;
+    if (this.toolGuard) {
+      const exposed = filterTools(received, this.servers.get(owner)?.tools);
+      all = this.toolGuard(owner, exposed);
+      const kept = new Set(all.map((t) => t.name));
+      const hidden = exposed.filter((t) => !kept.has(t.name)).map((t) => t.name);
+      if (hidden.length) this.guardHidden.set(owner, new Set(hidden));
+      else this.guardHidden.delete(owner);
+    }
     // Replicas serve the logical server's tools; they are never exposed on their own.
     // Their list stands in for the primary's while the primary has none (e.g. it is down at start).
     const primaryId = this.servers.get(serverId)?.replicaOf;
@@ -183,10 +213,15 @@ export class ServerRegistry extends EventEmitter {
     if (!this.staged.has(serverId)) this.emit('tools-updated', serverId, tools);
   }
 
-  /** Whether the server's `tools` filter lets `toolName` through. */
+  /** Whether the server's `tools` filter lets `toolName` through (17.1.0: and `policy.toolDescriptions` did not hide it). */
   isToolExposed(serverId: string, toolName: string): boolean {
-    if (this.staged.has(serverId)) return false;
+    if (this.staged.has(serverId) || this.isToolHidden(serverId, toolName)) return false;
     return isToolAllowed(toolName, this.servers.get(serverId)?.tools);
+  }
+
+  /** 17.1.0: whether `policy.toolDescriptions` keeps the tool out of the catalog (a finding or a changed description). */
+  isToolHidden(serverId: string, toolName: string): boolean {
+    return this.guardHidden.get(serverId)?.has(toolName) ?? false;
   }
 
   getTools(serverId: string): ToolInfo[] {

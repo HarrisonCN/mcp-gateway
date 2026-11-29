@@ -56,6 +56,7 @@ import { SmartRouter } from './routing.js';
 import { SecretManager } from '../secrets/index.js';
 import { Federation } from './federation.js';
 import { ComplianceEngine } from '../policy/compliance.js';
+import { ToolDescriptionGuard } from '../policy/tool-descriptions.js';
 import { PortalStore } from '../portal/index.js';
 import { ToolCache } from './cache.js';
 import { ReplayRecorder } from './replay.js';
@@ -110,6 +111,8 @@ export class Gateway {
   private readonly app = express();
   private readonly server: Server = createServer(this.app);
   private readonly registry: ServerRegistry;
+  /** 17.1.0: `policy.toolDescriptions` — scans and change-tracks tool descriptions before they are registered. */
+  private readonly toolDescriptions: ToolDescriptionGuard;
   private readonly proxy: McpProxy;
   private readonly metrics: MetricsCollector;
   private auditExporter?: AuditExporter;
@@ -214,6 +217,8 @@ export class Gateway {
   ) {
     this.overload.configure(config.overload ?? {});
     this.registry = new ServerRegistry(config.health?.intervalMs ?? 30_000);
+    this.toolDescriptions = new ToolDescriptionGuard(() => this.cfgNow().policy?.toolDescriptions);
+    this.registry.setToolGuard((serverId, tools) => this.toolDescriptions.apply(serverId, tools));
     this.proxy = new McpProxy({ stdio: () => ({ envPassthrough: this.config.security?.stdioEnvPassthrough, baseDir: this.config.configDir }) });
     this.metrics = new MetricsCollector(config.monitor);
     this.portal = new PortalStore(() => this.config.portal, {
@@ -358,7 +363,7 @@ export class Gateway {
       config: () => this.cfgNow(),
       exposed: (serverId, tool) => {
         const pinned = callGeneration.getStore()?.servers.get(serverId);
-        return pinned ? !this.registry.isStaged(serverId) && isToolAllowed(tool, pinned.tools) : this.registry.isToolExposed(serverId, tool);
+        return pinned ? !this.registry.isStaged(serverId) && !this.registry.isToolHidden(serverId, tool) && isToolAllowed(tool, pinned.tools) : this.registry.isToolExposed(serverId, tool);
       },
       moduleFailure: (id) => (this.featureRouter ? this.featureRouter.failureOf(id) : loadFailureOf(id)),
       staged: (id) => this.registry.isStaged(id),
@@ -580,6 +585,7 @@ export class Gateway {
         costs: { currency: () => this.cfgNow().costs?.currency ?? 'USD', rollup: (by, since, tenants) => this.costs.rollup(by, since, tenants) },
         region: () => (this.cfgNow().regions as { self?: string } | undefined)?.self,
         toolSchemas: async () => (await this.invoker!.loadToolSchemas()).report(this.cfgNow().policy?.toolSchemas, this.registry.getAllTools()),
+        toolDescriptions: () => this.toolDescriptions.report(),
       }),
     );
     // 5.1: feature modules under /api/v1/admin/<id> (src/features).
@@ -1386,12 +1392,16 @@ export class Gateway {
         }
         // 13.1.1: the servers prepared aside become visible and routable.
         this.registry.commitStaged(connectedAside);
+        // 17.1.0: a changed policy.toolDescriptions applies to the tool lists already received
+        if (JSON.stringify(prevConfig.policy?.toolDescriptions) !== JSON.stringify(this.config.policy?.toolDescriptions)) this.registry.reapplyToolGuard();
         fault('commit:final');
       } catch (err) {
         this.rollbacks++;
         this.telemetry.reloads.inc({ result: 'rolled_back' });
         logger.error(`Hot reload failed, rolled back to the previous config: ${err instanceof Error ? err.message : String(err)}`);
+        const descriptionsBefore = JSON.stringify(this.config.policy?.toolDescriptions);
         this.config = prevConfig;
+        if (descriptionsBefore !== JSON.stringify(prevConfig.policy?.toolDescriptions)) this.registry.reapplyToolGuard();
         // Servers: the previous sessions come back; prepared ones are closed.
         for (const i of installed.reverse()) {
           try {

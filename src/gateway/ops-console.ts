@@ -467,6 +467,8 @@ export interface OpsDeps {
   portable: () => Record<string, unknown>;
   /** 15.3.0-canary.0: `GET /admin/ops/tool-schemas` — digests, pin state and violation counters of every listed tool. */
   toolSchemas?: () => unknown | Promise<unknown>;
+  /** 17.1.0: `GET /admin/ops/tool-descriptions` — tools whose descriptions matched a detector or changed (`policy.toolDescriptions`). */
+  toolDescriptions?: () => unknown;
   /** 16.2.0: this gateway's region (`regions.self`) — lineage records then carry `region` and `globalId`. */
   region?: () => string | undefined;
   /** 15.1.0: cost ledger rollup for `GET /admin/ops/costs` (absent: the route answers with empty totals). */
@@ -706,6 +708,11 @@ export function createOpsConsoleRouter(deps: OpsDeps): express.Router {
     Promise.resolve(deps.toolSchemas?.())
       .then((r) => res.json(r ?? { validateOutput: 'off', onDrift: 'block', tools: [], missing: [] }))
       .catch(next);
+  });
+
+  // 17.1.0: tool description scanning — findings, changed descriptions and hidden tools
+  ops.get('/tool-descriptions', (_req, res) => {
+    res.json(deps.toolDescriptions?.() ?? { enabled: false, action: 'hide', onChange: 'flag', tools: [], totals: { findings: 0, hidden: 0, stripped: 0, changes: 0 } });
   });
 
   const parseCall = (req: Request, res: Response) => {

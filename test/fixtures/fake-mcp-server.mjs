@@ -3,7 +3,7 @@
 // Behaviour knobs via env: FAIL_INIT=1, FAIL_INIT_IF_EXISTS=<path>, TOOL_PAGES=n, SLOW_MS=n, INIT_DELAY_MS=n,
 // FEATURES=1 (resources with subscribe, prompts, logging, completions, progress; see below)
 import { createInterface } from 'readline';
-import { existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 
 const pages = Number(process.env.TOOL_PAGES ?? 1);
 const slowMs = Number(process.env.SLOW_MS ?? 0);
@@ -75,6 +75,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       for (const name of (process.env.EXTRA_TOOLS ?? '').split(',').filter(Boolean)) tools.push({ name, description: name });
       // 15.3.0: SCHEMA_TOOLS=1 lists `weather` with an outputSchema (structured output, MCP 2025-06-18)
       if (process.env.SCHEMA_TOOLS) tools.push({ name: 'weather', description: 'weather', inputSchema: { type: 'object', properties: { out: { type: 'object' }, omit: { type: 'boolean' }, isError: { type: 'boolean' } } }, outputSchema: { type: 'object', properties: { tempC: { type: 'number' }, city: { type: 'string' } }, required: ['tempC'], additionalProperties: false } });
+      // 17.1.0: TOOLS_FILE=<path> lists the tools in a JSON array, read on every tools/list (descriptions can change)
+      if (process.env.TOOLS_FILE && existsSync(process.env.TOOLS_FILE)) tools.push(...JSON.parse(readFileSync(process.env.TOOLS_FILE, 'utf8')));
       return send({ jsonrpc: '2.0', id: msg.id, result: { tools, ...(next ? { nextCursor: next } : {}) } });
     }
     case 'ping':
@@ -110,6 +112,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         process.stdout.write(buf.subarray(0, buf.indexOf(0xe4) + 1));
         setTimeout(() => process.stdout.write(buf.subarray(buf.indexOf(0xe4) + 1)), 20);
         return;
+      }
+      if (name === 'list-changed') {
+        // 17.1.0: announces a changed tool list (list it with EXTRA_TOOLS=list-changed)
+        send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+        return send({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'announced' }] } });
       }
       if (name === 'raw') {
         // 15.3.0-canary.1: returns args.result verbatim as the tool result (prompt-injection corpus; list it with EXTRA_TOOLS=raw)

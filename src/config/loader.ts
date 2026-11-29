@@ -751,10 +751,25 @@ const GatewayConfigSchema = z.object({
         })
         .strict()
         .optional(),
+      // 17.1.0: tool description scanning (prompt injection in descriptions) and change detection (rug pulls)
+      toolDescriptions: z
+        .object({
+          enabled: z.boolean().optional(),
+          action: z.enum(['flag', 'strip', 'hide']).optional(),
+          builtins: z.boolean().optional(),
+          patterns: z.array(z.string()).optional(),
+          tools: z.array(z.string().min(1)).optional(),
+          onChange: z.enum(['allow', 'flag', 'hide']).optional(),
+        })
+        .strict()
+        .optional(),
     })
     .strict()
     .superRefine((pol, ctx) => {
-      const bad = invalidPolicy(pol) ?? (invalidFilterPattern(pol.outputFilter?.patterns) && `outputFilter.patterns: invalid regex ${invalidFilterPattern(pol.outputFilter?.patterns)}`);
+      const bad =
+        invalidPolicy(pol) ??
+        (invalidFilterPattern(pol.outputFilter?.patterns) && `outputFilter.patterns: invalid regex ${invalidFilterPattern(pol.outputFilter?.patterns)}`) ??
+        (invalidFilterPattern(pol.toolDescriptions?.patterns) && `toolDescriptions.patterns: invalid regex ${invalidFilterPattern(pol.toolDescriptions?.patterns)}`);
       if (bad) ctx.addIssue({ code: z.ZodIssueCode.custom, message: bad });
     })
     .optional(),
