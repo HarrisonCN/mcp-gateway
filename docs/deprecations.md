@@ -37,9 +37,27 @@ mcp-gateway config diff --to v12 -c mcp-gateway.yml                 # preview on
 Exit codes: `config migrate` 1 when the compatibility report has errors; `config diff` 3 when the file would change,
 1 on errors. Comments and layout of YAML files are kept.
 
+## Planned removals in 17.0.0 (announced 16.9.0-canary.0)
+
+The 17.0 list is frozen from 17.0.0-rc.1 ([migrating to v17](migrating-to-v17.md), [17.0 freeze](v17/freeze.md)). 16.x keeps working
+unchanged; each use is a `DEPRECATED (removed in 17.0.0)` warning.
+
+**17.0.0-alpha.1 (npm `canary`) removes them:** a v5 plugin, an inline module plugin (`runtime: inline` /
+`allowInline`), a v4-era hook outcome and a `version: 12` file are errors there, not warnings (a file without
+`version:` is read as schema v13). Stable 17.0.0 has not shipped.
+
+| Id | What | Replacement | Announced |
+|---|---|---|---|
+| `v17.plugins.<name>.api-v5` | a loaded module plugin on plugin API v5 (runtime) | `apiVersion: 6` — `mcp-gateway plugin migrate --to v6 <file>` | 16.9.0-canary.0 |
+| `v17.plugins.<name>.legacy-outcome` | a v5 plugin hook returned a v4-era outcome (`{ deny }`, `{ respond }`, `{ arguments }`, a whole response from `onResponse`) (runtime) | `{ action }` outcomes | 16.9.0-canary.0 |
+| `v17.plugins.<name>.http-hooks` | a plugin with `onRequest` / `routes` (runtime) | request handling in gateway configuration or in front of the gateway | 16.9.0-canary.0 |
+| `v17.plugins.<i>.inline` | a schema v13 file with an inline module plugin (`runtime: inline` + `allowInline: true`) | `runtime: worker` or `runtime: process` | 16.9.0-canary.0 |
+
+Schema v12 files (`schema.v12`) and the `v16.*` items that schema v13 refuses are also removed in 17.0.0.
+
 ## Planned removals in 16.0.0 (announced 15.9.0-canary.0)
 
-The 16.0 list is a **proposal** until 16.0.0-rc.1 ([migrating to v16](migrating-to-v16.md)). 15.x keeps working
+The 16.0 list is **frozen** from 16.0.0-rc.1 ([16.0 freeze](v16/freeze.md), [migrating to v16](migrating-to-v16.md)). 15.x keeps working
 exactly as before; each use below is reported as `DEPRECATED (removed in 16.0.0)`:
 
 | Id | What | Instead | Since |
@@ -49,7 +67,11 @@ exactly as before; each use below is reported as `DEPRECATED (removed in 16.0.0)
 | `v16.mcp.protocol-2024-11-05` | `mcp.protocolVersions` naming `2024-11-05`, or a downstream `/mcp` session that negotiates it (runtime) | a client on 2025-03-26 or newer (upstream HTTP+SSE servers stay supported) | 15.9.0-canary.0 |
 | `v16.node.<major>` | running on Node.js older than 24 (runtime) | Node.js 24 LTS (`engines.node >= 24` in 16.0) | 15.9.0-canary.0 |
 
-`mcp-gateway config migrate --to v13` (15.9.0-canary.1) rewrites the `isolation` alias and lists the rest
+16.0.0-alpha.1 reads config schema v13, which refuses the two plugin uses above (they keep working in `version: 12`
+files, read until 17.0.0, so their ids are marked removed in 17.0.0 from 16.0.0-alpha.1 on), and reports explicit
+`version: 12` files as `schema.v12` (removed in 17.0.0; `mcp-gateway config migrate --to v13 --in-place`).
+
+`mcp-gateway config migrate --to v13` (15.9.0-canary.1; writes `version: 13` from 16.0.0-alpha.1 on) rewrites the `isolation` alias and lists the rest
 ([migrating to v16](migrating-to-v16.md#the-codemod-config-migrate---to-v13-1590-canary1)); the 16.0 freeze list is in [v16 freeze](v16/freeze.md).
 
 ## Removed in 15.0.0 (announced 14.9.0)

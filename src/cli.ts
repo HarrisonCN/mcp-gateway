@@ -501,7 +501,7 @@ function v12Target(to: string): number {
   return n;
 }
 
-// 15.9.0-canary.1: `--to v13` — applies the v12-compatible part of the 16.0 config changes, lists the rest (config/v13-prep.ts)
+// 15.9.0-canary.1: `--to v13` (config/v13-prep.ts); 16.0.0-alpha.1: writes `version: 13`
 async function v13Preview(options: { config?: string }) {
   const { readFile } = await import('fs/promises');
   const { planV13 } = await import('./config/v13-prep.js');
@@ -511,16 +511,16 @@ async function v13Preview(options: { config?: string }) {
     process.exit(1);
   }
   const text = await readFile(path, 'utf8');
-  return { path, text, r: planV13(text, /\.json$/i.test(path) ? 'json' : 'yaml', { from: `${path} (v12)`, to: `${path} (v12, v13-ready)` }) };
+  return { path, text, r: planV13(text, /\.json$/i.test(path) ? 'json' : 'yaml', { from: `${path} (v12)`, to: `${path} (v13)` }) };
 }
 
 function printV13Plan(r: { changes: string[]; pending: Array<{ id: string; path: string; now: string; v13: string }>; report: { errors: string[]; warnings: string[] } }) {
-  console.log('Schema v13 plan (16.0, proposal): 15.x applies only the changes that stay schema v12 (the file keeps `version: 12`)');
+  console.log('Schema v12 → v13 (16.0, frozen from 16.0.0-rc.1)');
   console.log(`  changes: ${r.changes.length}`);
   for (const c of r.changes) console.log(`    ~ ${c}`);
   for (const e of r.report.errors) console.log(`  ✗ error: ${e}`);
   for (const w of r.report.warnings) console.log(`  ! warning: ${w}`);
-  console.log(`  pending (schema v13, 16.0): ${r.pending.length}`);
+  console.log(`  pending (outside the file): ${r.pending.length}`);
   for (const p of r.pending) console.log(`    → ${p.path} [${p.id}]: ${p.v13} — now: ${p.now}`);
 }
 
@@ -528,11 +528,11 @@ function printV13Plan(r: { changes: string[]; pending: Array<{ id: string; path:
 async function v13Migrate(options: { config?: string; dryRun?: boolean; inPlace?: boolean; output?: string; force?: boolean; json?: boolean }): Promise<void> {
   const { path, r } = await v13Preview(options);
   const say = (m: string) => { if (!options.json) console.log(m); };
-  if (options.json) console.log(JSON.stringify({ file: path, to: 13, writes: 12, ok: r.ok, text: r.text, diff: r.diff, changes: r.changes, pending: r.pending, report: r.report }, null, 2));
+  if (options.json) console.log(JSON.stringify({ file: path, to: 13, writes: 13, ok: r.ok, text: r.text, diff: r.diff, changes: r.changes, pending: r.pending, report: r.report }, null, 2));
   else printV13Plan(r);
   if (!r.ok) process.exit(1);
   if (!r.changes.length) {
-    say(`✓ ${path} needs no rewrite on 15.x — the pending items above are for 16.0`);
+    say(`✓ ${path} is already on schema v13 — nothing to write`);
     return;
   }
   if (options.dryRun) {
@@ -552,10 +552,10 @@ async function v13Migrate(options: { config?: string; dryRun?: boolean; inPlace?
     const tmp = `${path}.tmp-${process.pid}`;
     await writeFile(tmp, r.text);
     await rename(tmp, path);
-    say(`Rewrote ${path} (still schema v12; backup: ${bak})`);
+    say(`Migrated ${path} to schema v13 in place (backup: ${bak}; undo: mcp-gateway config rollback -c ${path} — 14.x / 15.x read only the v12 backup)`);
     return;
   }
-  const target = options.output ?? (/\.(ya?ml|json)$/i.test(path) ? path.replace(/\.(ya?ml|json)$/i, '.v13-ready.$1') : `${path}.v13-ready.yml`);
+  const target = options.output ?? (/\.(ya?ml|json)$/i.test(path) ? path.replace(/\.(ya?ml|json)$/i, '.v13.$1') : `${path}.v13.yml`);
   if (resolve(target) === resolve(path)) throw new Error('refusing to write over the input: use --in-place (it keeps a backup)');
   if (existsSync(target) && !options.force) throw new Error(`${target} already exists — pass --force to overwrite`);
   await writeFile(target, r.text);
@@ -593,9 +593,9 @@ const configCmd = program.command('config').description('Config schema tools: mi
 
 configCmd
   .command('migrate')
-  .description('Migrate a schema v11 config to schema v12 (comments and layout kept): writes <name>.v12.<ext> (or -o), or rewrites the file with --in-place (backup <file>.v11.bak); --dry-run only prints the v12 config, unified diff and compatibility report. 15.9: --to v13 applies the v12-compatible part of the 16.0 changes (isolation → runtime; backup <file>.pre-v13.bak) and lists the rest')
+  .description('Migrate a schema v11 config to schema v12 (comments and layout kept): writes <name>.v12.<ext> (or -o), or rewrites the file with --in-place (backup <file>.v11.bak); --dry-run only prints the v12 config, unified diff and compatibility report. --to v13 (16.0) migrates a v12 file to schema v13 (backup <file>.pre-v13.bak with --in-place)')
   .option('-c, --config <path>', 'Config file (default: the usual search paths)')
-  .option('--to <version>', 'Target schema: v12, or v13 (15.9: applies the v12-compatible part of the 16.0 changes, lists the rest)', 'v12')
+  .option('--to <version>', 'Target schema: v12, or v13 (16.0: isolation → runtime, allowInline for inline plugins, drops /mcp 2024-11-05)', 'v12')
   .option('--dry-run', 'Print the result without writing anything')
   .option('-o, --output <path>', 'Write the v12 config to this file (default: <name>.v12.<ext> next to the input)')
   .option('--in-place', 'Rewrite the config file itself, after copying it to <file>.v11.bak (undo: mcp-gateway config rollback)')
@@ -621,9 +621,10 @@ configCmd
         return;
       }
       // never write a file the gateway would refuse
-      const { validateConfig } = await import('./config/loader.js');
+      // 17.0.0-alpha.1: the gateway reads v13 only; a v12 file is the step before `config migrate --to v13`
+      const { validateV12ForMigration } = await import('./config/loader.js');
       const { parse } = await import('yaml');
-      const out = validateConfig(/\.json$/i.test(path) ? JSON.parse(r.text) : parse(r.text));
+      const out = validateV12ForMigration(/\.json$/i.test(path) ? JSON.parse(r.text) : parse(r.text));
       if (out.schemaVersion !== 12) throw new Error('the migrated file does not read as schema v12');
       const { resolve } = await import('path');
       const { existsSync } = await import('fs');
@@ -635,7 +636,7 @@ configCmd
         const tmp = `${path}.tmp-${process.pid}`;
         await writeFile(tmp, r.text);
         await rename(tmp, path);
-        say(`Migrated ${path} to schema v12 in place (backup: ${bak}; undo: mcp-gateway config rollback -c ${path})`);
+        say(`Migrated ${path} to schema v12 in place (backup: ${bak}; undo: mcp-gateway config rollback -c ${path}). 17.0 reads schema v13 only — next: mcp-gateway config migrate --to v13 --in-place -c ${path}`);
         void text;
         return;
       }
@@ -652,19 +653,33 @@ configCmd
 
 configCmd
   .command('rollback')
-  .description('Undo `config migrate --in-place`: restore <file>.v11.bak over the config file (the v12 file is kept as <file>.v12.bak)')
+  .description('Undo `config migrate --in-place`: restore <file>.pre-v13.bak (after --to v13; the v13 file is kept as <file>.v13.bak) or <file>.v11.bak (after --to v12; the v12 file is kept as <file>.v12.bak). With both backups present pass --to v12 or --to v11')
   .option('-c, --config <path>', 'Config file (default: the usual search paths)')
+  .option('--to <version>', 'Schema to go back to: v12 (undo --to v13) or v11 (undo --to v12); default: the only backup there is')
   .action(async (options) => {
     try {
       const path = resolveConfigPath(options.config);
       if (!path) throw new Error('No config file found (use -c <path>)');
-      const bak = v11BackupPath(path);
       const { existsSync } = await import('fs');
       const { copyFile } = await import('fs/promises');
-      if (!existsSync(bak)) throw new Error(`no backup ${bak} — nothing to roll back`);
-      await copyFile(path, `${path}.v12.bak`);
-      await copyFile(bak, path);
-      console.log(`Restored ${path} from ${bak} (the v12 file is kept as ${path}.v12.bak). 14.x reads it as schema v11 (migrated in memory); 13.9.x reads it as it is.`);
+      // 16.0.0-alpha.2: `config migrate --to v13 --in-place` keeps <file>.pre-v13.bak
+      const backups = { v12: { bak: `${path}.pre-v13.bak`, keep: `${path}.v13.bak`, from: 'v13' }, v11: { bak: v11BackupPath(path), keep: `${path}.v12.bak`, from: 'v12' } };
+      let to: 'v12' | 'v11';
+      if (options.to !== undefined) {
+        const t = `v${String(options.to).replace(/^v/i, '')}`;
+        if (t !== 'v12' && t !== 'v11') throw new Error(`config rollback --to takes v12 or v11 (got ${options.to})`);
+        to = t;
+      } else {
+        const have = (['v12', 'v11'] as const).filter((k) => existsSync(backups[k].bak));
+        if (have.length > 1) throw new Error(`both ${backups.v12.bak} and ${backups.v11.bak} exist — pass --to v12 (undo the v13 migration) or --to v11 (undo the v12 migration)`);
+        to = have[0] ?? 'v11';
+      }
+      const b = backups[to];
+      if (!existsSync(b.bak)) throw new Error(`no backup ${b.bak} — nothing to roll back`);
+      await copyFile(path, b.keep);
+      await copyFile(b.bak, path);
+      if (to === 'v12') console.log(`Restored ${path} from ${b.bak} (the v13 file is kept as ${b.keep}). 14.x, 15.x and 16.x read it as schema v12.`);
+      else console.log(`Restored ${path} from ${b.bak} (the v12 file is kept as ${b.keep}). 14.x reads it as schema v11 (migrated in memory); 13.9.x reads it as it is.`);
     } catch (err) {
       logger.error(`Rollback failed: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
@@ -675,13 +690,13 @@ configCmd
   .command('diff')
   .description('Unified diff between a schema v11 config and its schema v12 migration (exit 3 when it would change)')
   .option('-c, --config <path>', 'Config file (default: the usual search paths)')
-  .option('--to <version>', 'Target schema: v12, or v13 (15.9: applies the v12-compatible part of the 16.0 changes, lists the rest)', 'v12')
+  .option('--to <version>', 'Target schema: v12, or v13 (16.0: isolation → runtime, allowInline for inline plugins, drops /mcp 2024-11-05)', 'v12')
   .option('--json', 'Print { diff, changes, report } as JSON')
   .action(async (options) => {
     try {
       if (v12Target(options.to) === 13) {
         const { r } = await v13Preview(options);
-        if (options.json) console.log(JSON.stringify({ to: 13, writes: 12, ok: r.ok, diff: r.diff, changes: r.changes, pending: r.pending, report: r.report }, null, 2));
+        if (options.json) console.log(JSON.stringify({ to: 13, writes: 13, ok: r.ok, diff: r.diff, changes: r.changes, pending: r.pending, report: r.report }, null, 2));
         else if (!r.ok) printV13Plan(r);
         else process.stdout.write(r.diff);
         process.exitCode = !r.ok ? 1 : r.diff ? 3 : 0;
@@ -724,7 +739,7 @@ program
 
 // ─── plugin signing (5.4) ─────────────────────────────────────────────────────
 
-const pluginCmd = program.command('plugin').description('Plugins: init, doctor (15.2), keygen, sign, verify (--rebuilt: reproducible check, 15.2)');
+const pluginCmd = program.command('plugin').description('Plugins: init, doctor (15.2), migrate --to v6 (16.9), keygen, sign, verify (--rebuilt: reproducible check, 15.2)');
 // 15.2.0: plugin developer kit
 pluginCmd
   .command('init <name>')
@@ -759,6 +774,27 @@ pluginCmd
     const r = await doctorPlugins(file);
     console.log(options.json ? JSON.stringify(r, null, 2) : formatDoctor(r));
     process.exit(r.ok ? 0 : 1);
+  });
+// 16.9.0-canary.0: plugin API v5 → v6 codemod
+pluginCmd
+  .command('migrate <file>')
+  .description('Rewrite a module plugin file for plugin API v6 (apiVersion, { action } outcomes); dry run unless --in-place')
+  .requiredOption('--to <version>', 'Target plugin API: v6')
+  .option('--in-place', 'Write the file (the original is kept as <file>.bak)')
+  .option('--json', 'Print JSON')
+  .action(async (file: string, options) => {
+    if (options.to !== 'v6' && options.to !== '6') { logger.error(`--to ${options.to}: only v6 is supported`); process.exit(1); }
+    const { migratePluginSource, formatPluginMigration } = await import('./plugins/migrate-v6.js');
+    const { readFileSync, writeFileSync, copyFileSync } = await import('fs');
+    let src: string;
+    try { src = readFileSync(file, 'utf8'); } catch (e) { logger.error((e as Error).message); process.exit(1); }
+    const r = migratePluginSource(src);
+    const write = !!options.inPlace && r.output !== src;
+    if (write) {
+      copyFileSync(file, `${file}.bak`);
+      writeFileSync(file, r.output);
+    }
+    console.log(options.json ? JSON.stringify({ file, written: write, changes: r.changes, manual: r.manual }, null, 2) : formatPluginMigration(file, r, write));
   });
 pluginCmd
   .command('keygen')

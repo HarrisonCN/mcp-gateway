@@ -62,23 +62,37 @@ describe('deployment examples', () => {
       if (src.startsWith('./')) expect(existsSync(ex(join('compose', src))), `${src} mounted by compose exists`).toBe(true);
     }
     const cfg = parseYaml(readFileSync(ex('compose/mcp-gateway.yml'), 'utf8')) as Record<string, unknown>;
-    expect(cfg.version).toBe(12);
+    expect(cfg.version).toBe(13); // 17.0.0-alpha.1: examples ship in schema v13
     await boots(cfg, ex('compose/echo-server.mjs'));
   }, 30_000);
+
+  it('the Prometheus Compose example requires the same operator-supplied key for both services', () => {
+    const read = (file: string) => parseYaml(readFileSync(join(root, 'examples/docker', file), 'utf8'));
+    const { services } = read('docker-compose.yml');
+    const key = services['mcp-gateway'].environment.MCP_GATEWAY_API_KEYS;
+    expect(key).toMatch(/^\$\{GATEWAY_API_KEY:\?[^}]+\}$/);
+    expect(services.prometheus.environment.GATEWAY_API_KEY).toBe(key);
+    const { auth } = read('mcp-gateway.yml');
+    expect(auth.strategy).toBe('api-key');
+    expect(auth.apiKeys).toEqual(['${MCP_GATEWAY_API_KEYS}']);
+    expect(auth.protect.metrics).toBe(true);
+  });
 
   it('Kubernetes manifests: current image, probes on the health endpoints, ConfigMap config validates and boots', async () => {
     const docs = parseAllDocuments(readFileSync(ex('kubernetes/mcp-gateway.yaml'), 'utf8')).map((d) => d.toJS()) as Array<Record<string, any>>; // eslint-disable-line @typescript-eslint/no-explicit-any
     const kinds = docs.map((d) => d.kind);
-    expect(kinds).toEqual(expect.arrayContaining(['Secret', 'ConfigMap', 'Deployment', 'Service']));
+    expect(kinds).toEqual(expect.arrayContaining(['ConfigMap', 'Deployment', 'Service']));
+    expect(kinds).not.toContain('Secret');
     const dep = docs.find((d) => d.kind === 'Deployment')!;
     const c = dep.spec.template.spec.containers[0];
+    expect(c.envFrom).toContainEqual({ secretRef: { name: 'mcp-gateway' } });
     expect(c.image).toBe(`${IMAGE}:${MAJOR}`);
     expect(c.livenessProbe.httpGet.path).toBe('/api/v1/health/live');
     expect(c.readinessProbe.httpGet.path).toBe('/api/v1/health/ready');
     expect(dep.spec.template.spec.securityContext.runAsNonRoot).toBe(true);
     const cm = docs.find((d) => d.kind === 'ConfigMap')!;
     const cfg = parseYaml(cm.data['mcp-gateway.yml']) as Record<string, unknown>;
-    expect(cfg.version).toBe(12);
+    expect(cfg.version).toBe(13); // 17.0.0-alpha.1: examples ship in schema v13
     expect(cm.data['echo-server.mjs']).toBe(readFileSync(ex('compose/echo-server.mjs'), 'utf8'));
     await boots(cfg, ex('compose/echo-server.mjs'));
   }, 30_000);
@@ -109,7 +123,10 @@ describe('deployment examples', () => {
     const tags = [...doc.matchAll(/(?:^|[\s"'`(])ghcr\.io\/harrisoncn\/mcp-gateway:([\w.-]+)/gm)].map((m) => m[1]);
     expect(tags.length).toBeGreaterThan(3);
     const minor = V.split('.').slice(0, 2).join('.');
-    for (const t of tags) expect(['latest', MAJOR, minor, V, '13', '13.9', '12', '12.0', '10', '10.9']).toContain(t);
+    // 17.0.0: maintained lines come from scripts/docs-check.json (`lts`, e.g. 14.9 → :14 / :14.9) instead of a fixed list
+    const lts = Object.keys(JSON.parse(readFileSync(join(root, 'scripts/docs-check.json'), 'utf8')).lts ?? {}) as string[];
+    const allowed = ['latest', MAJOR, minor, V, '13', '13.9', '12', '12.0', '10', '10.9', ...lts.flatMap((l) => [l, l.split('.')[0]])];
+    for (const t of tags) expect(allowed).toContain(t);
     expect(doc).toMatch(/@sha256:/);
     expect(existsSync(join(root, '.github/workflows/deploy-examples.yml'))).toBe(true);
     void dirname;

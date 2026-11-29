@@ -23,6 +23,12 @@ export const RegionConsistencySchema = z
     maxClockSkewMs: z.number().int().min(0).default(30_000),
     /** What a region does with tool calls while it is not fresh: `deny` (fail closed, default) or `allow` (14.4 behaviour). */
     onStale: z.enum(['deny', 'allow']).default('deny'),
+    /**
+     * 16.2.0: revocation propagation SLO — a revocation issued in another region should be known here within this many
+     * ms (measured from the issuing region's clock, corrected by the peer's observed clock skew). A slower one is a
+     * breach: counted, on the operations timeline (`revocation-slo`) and in metrics. Default: `maxStalenessMs`.
+     */
+    revocationSloMs: z.number().int().min(100).optional(),
   })
   .strict();
 
@@ -36,7 +42,7 @@ export const RegionsSchema = z
       .array(z.object({ id: z.string().min(1), url: z.string().url(), apiKey: z.string().optional(), priority: z.number().int().min(0).default(100) }).strict())
       .default([]),
     /** 14.5.0: consistency boundaries (bounded staleness, clock skew, fail-closed partitions). */
-    consistency: RegionConsistencySchema.default({}),
+    consistency: RegionConsistencySchema.prefault({}),
   })
   .strict()
   .superRefine((c, ctx) => {

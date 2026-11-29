@@ -188,7 +188,7 @@ describe('/mcp protocol details (raw HTTP)', () => {
     const url = await start({ ...base });
     expect((await openSession(url, {}, '2025-03-26')).init.result.protocolVersion).toBe('2025-03-26');
     expect((await openSession(url, {}, '2099-01-01')).init.result.protocolVersion).toBe('2025-11-25');
-    expect((await openSession(url, {}, '2024-11-05')).init.result.protocolVersion).toBe('2024-11-05');
+    expect((await openSession(url, {}, '2024-11-05')).init.result.protocolVersion).toBe('2025-11-25'); // 16.0.0-alpha.1: no longer accepted on /mcp
   });
 
   it('honours mcp.protocolVersions (4.1)', async () => {
@@ -295,7 +295,9 @@ describe('/mcp protocol details (raw HTTP)', () => {
   });
 
   it('applies the gateway rate limit to tools/call as a JSON-RPC error', async () => {
-    const url = await start({ ...base, rateLimit: { limit: 1, windowSeconds: 60 }, servers: [stdio('one')] });
+    // 16.0.0-alpha.2: a 1 h window — with limit 1 and the sliding window (minute-aligned buckets), two calls that
+    // straddle a 60 s boundary were both allowed (estimated 0.99 < 1): a flake seen in the alpha.2 full run
+    const url = await start({ ...base, rateLimit: { limit: 1, windowSeconds: 3600 }, servers: [stdio('one')] });
     const { sid } = await openSession(url);
     const S = { 'mcp-session-id': sid };
     const first = await post(url, rpc(1, 'tools/call', { name: 'echo', arguments: {} }), S);

@@ -1,5 +1,10 @@
 # Roadmap
 
+## 17.x 后续执行计划
+
+当前稳定基线为 **17.0.0**。下一阶段的执行顺序、验收条件与进度见
+[17.x 维护计划](maintenance-17x.md)。下面保留此前版本的历史追踪；17.0 已发布不代表 A / B / C 闸门已经通过。
+
 版本 / 状态 / 验收追踪表（2026-10-13 更新：15.0 之后到 17.0 的计划）。已发布版本的详细内容见 [CHANGELOG](../CHANGELOG.md)；10.x 之前与 10.x – 13.0 的历史计划保留在文末“历史计划”。
 
 状态：✅ 已发布 · 🧪 预发布（npm `next` / `canary`） · ⏳ 进行中 · ⬜ 未开始 · ⛔ 需要维护者提供的资源 · ✖ 取消 · [条件] 只在需要时发布
@@ -29,18 +34,19 @@
 | 15.3 | AI 生成治理：上游工具 `outputSchema` 校验（可选）、工具 schema 版本固定、按租户生成预算、审批与 lineage 关联 | 🧪 15.3.0-canary.0（npm `canary`）：`policy.toolSchemas` — `outputSchema` 校验（`off` / `audit` / `enforce`，违规拒绝并审计）、工具 schema 固定（`pins`，漂移在上游调用前拒绝或 `onDrift: audit`）、`GET /admin/ops/tool-schemas`；🧪 15.3.0-canary.1：按租户生成预算（`costs.budgets[]` `perTenant` / `tools` / `measure: calls`）、审批与 lineage 双向关联、提示注入回归语料（工具输出不扩大权限；上游不能伪造 `mcp-gateway/flags`）、Motionary 14.8 interop（MCP 2.x outputSchema，enforce + pins） | 未授权工具不执行；schema 违规不透传；Motionary interop 通过 |
 | 15.4 | 闸门 / RC 反馈修复 | ⬜ [条件] | 只在需要新增内容时发布 |
 | 15.9 | v16 准备：16.0 删除项运行时告警、`config migrate --to v13`、`docs/migrating-to-v16.md`、16.0 冻结清单；`16.0.0-alpha.1` | 🧪 15.9.0-canary.0（npm `canary`）：每个 16.0 删除项的 `DEPRECATED (removed in 16.0.0)` 告警（模块插件 `isolation` 别名、inline 模块插件、`/mcp` 2024-11-05、Node < 24），`validate` 与 `/admin/deprecations` 列出，`docs/migrating-to-v16.md` 草案；🧪 15.9.0-canary.1：`config migrate --to v13` codemod（`isolation` → `runtime`，仍为 v12；v13 专有项列为 pending）、[16.0 冻结清单](v16/freeze.md) | 每个删除项都有告警 + codemod + 文档 + 升级 / 回滚测试 |
-| 16.0 | （破坏性，提案）配置 schema v13：去掉 `isolation` 别名、模块插件 `runtime: inline` 需显式允许；`/mcp` 不再接受协议修订 `2024-11-05`；Node ≥ 24 | ⬜ 预发布 / ⛔ 稳定版 | v12 文件在 16.x 内存迁移并告警；稳定版需要 v16 闸门（A / B 对比 15.0，C 外部增量复核） |
-| 16.1 | 下一版 MCP 协议修订 + 工具 schema 协商（以官方规范为准） | ⬜ [条件] | MCP compat matrix 全绿 |
-| 16.2 | 多区域控制面 2.0：lineage / 成本跨区域汇总、吊销延迟告警 | ⬜ npm `canary` | 区域新鲜度测试；lineage 跨区域唯一 |
-| 16.9 | v17 准备：plugin API v5 → v6 告警与 codemod、`docs/migrating-to-v17.md`；`17.0.0-alpha.1` | ⬜ npm `canary` | 同 15.9 |
-| 17.0 | （破坏性，提案）plugin API v6（模块插件只在 worker / process / wasm 运行）、拒绝 `version: 12`、SDK 冻结；15.x 成为 LTS | ⬜ 预发布 / ⛔ 稳定版 | 稳定版需要 v17 闸门 A / B / C |
+| 16.0 | （破坏性，16.0.0-rc.1 起冻结）配置 schema v13：去掉 `isolation` 别名、模块插件 `runtime: inline` 需显式允许；`/mcp` 不再接受协议修订 `2024-11-05`；Node ≥ 24 | 🧪 16.0.0-alpha.1（npm `canary`）：schema v13（`isolation` 别名与无 `allowInline: true` 的 inline 模块插件被拒绝、`mcp.protocolVersions` 不得含 2024-11-05）、显式 v12 文件报告 `schema.v12`、`/mcp` 不再协商 2024-11-05、`engines.node >=24`、codemod 写出 v13；🧪 16.0.0-alpha.2：`schema/v13/config.schema.json`、`config rollback --to`；🧪 16.0.0-rc.1（npm `canary`，`next` 仍是 15.0.0-rc.N）：16.0 清单冻结、`schema/v13/frozen-surface.json` 冻结面检查、插件兼容表 16.0 行为“frozen (prerelease)”、16.x CI 只跑 Node 24 / ⛔ 稳定版 | v12 文件在 16.x 内存迁移并告警；稳定版需要 v16 闸门（A / B 对比 15.0，C 外部增量复核） |
+| 16.1 | 下一版 MCP 协议修订 + 工具 schema 协商（以官方规范为准；条件已满足：MCP `2026-07-28` 于 2026-07-28 发布） | 🧪 16.1.0-canary.0（npm `canary`）：`/mcp` 双时代——`server/discover`、无会话的 2026-07-28 请求（`_meta` 版本、`MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name` 校验 → -32020、不支持的版本 → -32022、`resultType` / serverInfo / `ttlMs` / `cacheScope`），握手修订不变；🧪 16.1.0-canary.1：`subscriptions/listen`（确认帧、按订阅 id 标记的列表变更 / 资源更新、关闭即结束、停机优雅结束）；后续：MRTR、tasks 扩展、上游 2026-07-28 | MCP compat matrix 全绿（Python SDK 2.3.0 auto 模式走 2026-07-28） |
+| 16.2 | 多区域控制面 2.0：lineage / 成本跨区域汇总、吊销延迟告警 | 🧪 16.2.0-canary.0（npm `canary`）：吊销传播 SLO（`consistency.revocationSloMs`，报告 / 指标 / 运维时间线 `revocation-slo`）、`GET /admin/regions/rollup`（每区域当日成本 + lineage 计数，随同步交换）、区域限定的 lineage id（`<region>:<requestId>`，任一区域可查） | 区域新鲜度测试；lineage 跨区域唯一 |
+| 16.9 | v17 准备：plugin API v5 → v6 告警与 codemod、`docs/migrating-to-v17.md`；`17.0.0-alpha.1` | 🧪 16.9.0-canary.0（npm `canary`）：plugin API v6 提前可用（只接受 `{ action }` 结果、模块插件只在 worker / process）、v5 插件 / v4 结果形状 / HTTP 钩子 / v13 inline 插件的 17.0 告警、`plugin migrate --to v6` codemod、`docs/migrating-to-v17.md`（提案，17.0.0-rc.1 冻结） | 同 15.9 |
+| 17.0 | （破坏性，提案）plugin API v6（模块插件只在 worker / process / wasm 运行）、拒绝 `version: 12`、SDK 冻结；15.x 成为 LTS | 🧪 17.0.0-alpha.1（npm `canary`）：只加载 plugin API v6（v5 拒绝、所有插件只接受 `{ action }` 结果）、拒绝 inline 模块插件与 `allowInline`、拒绝 `version: 12`、无 `version:` 的文件按 v13 读取、codemod 把 inline 插件改到 worker；17.0.0-alpha.2：SDK 导出面记录（`api/exports-surface.json`、`scripts/sdk-surface.ts`，只许增加）+ `docs/v17/freeze.md` 草案；17.0.0-rc.1：17.0 清单冻结（`docs/v17/freeze.md`、SDK 导出面按 rc.1 重新记录、插件兼容表 17.0 行 = “frozen (prerelease)”，17.0.0 GA 前不写 shipped；docs/versions.md 写明 `v15-lts` 为计划、未生效） / ✅ 17.0.0（2026-10-15，npm `latest`）：由项目所有者决定发布；外部安全审查与专用硬件长稳测试尚未进行（released by owner decision; external security review and dedicated-hardware soak not yet performed） | v17 闸门 A / B / C 均未通过（未重新定义、未放宽）；15.0.0 / 16.0.0 从未作为稳定版发布 |
 
 ## 发布通道
 
 | 通道 | npm dist-tag | 镜像标签 | 分支 | 内容 |
 |---|---|---|---|---|
-| 稳定 | `latest` | `<version>`、`14.9`、`14`、`latest` | `maint/14.9.x` | 14.9.x（15.0.0 GA 后改为 15.x） |
-| GA 候选 | `next` | 只有 `15.0.0-rc.N` | `main`，rc.4 之后 `release/15.0.x` | 15.0.0 候选，冻结面不变 |
+| 稳定 | `latest`、`next` | `<version>`、`17.0`、`17`、`latest` | `main` | 17.x（2026-10-15 起；所有者决定发布，闸门 A / B / C 未通过） |
+| 14.x 维护 | `v14-lts` | `14`、`14.9`、`14.9.2` | `maint/14.9.x` | 14.9.x：为现有用户提供安全与关键缺陷修复 |
+| GA 候选（已被取代） | — | 只有 `15.0.0-rc.N` | `release/15.0.x` | 15.0.0 从未作为稳定版发布，变更已并入 17.0.0 |
 | 开发线 | `canary` | 只有 `<version>` | `main` | 15.1 → 15.9、16.0.0-alpha、17.0.0-alpha |
 | LTS | `v13-lts`、`v12-0`、`v10-lts` | `13`、`12`、`10` | `lts/*` | 不变 |
 
@@ -49,6 +55,8 @@
 ## 闸门的处理（2026-10-13）
 
 闸门 A / B / C 的定义不变，也不放宽：
+
+- **2026-10-15 更新**：项目所有者决定把 17.0.0 发布到 npm `latest`（由所有者签字）。闸门 A（专用硬件 72 小时 soak）、B（固定硬件基线）、C（独立外部安全评审）均**未进行、未通过**，发布说明、CHANGELOG 和文档都如实写明这一点；对 17.x 运行这些闸门仍是待办事项。
 
 - A 要求一次连续 72 小时的运行，B 要求固定专用硬件上的同机基线，C 要求独立的外部评审；开发用的共享环境做不到这三项，那里的 30 – 90 分钟 soak、2 小时演练和内部安全回归只作为辅助证据，**不算闸门证据**。
 - 闸门未关闭之前，15.0 保持 RC（`next`），稳定线保持 14.9.x（`latest`），15.1 起的开发以 `canary` 预发布推进。

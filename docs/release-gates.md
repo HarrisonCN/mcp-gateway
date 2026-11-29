@@ -21,8 +21,7 @@ Must exist on the release commit and conclude `success`:
 
 | Check | Workflow | What it covers |
 |---|---|---|
-| `Node 22` | CI | audit, typecheck, full test suite with coverage thresholds, build, CLI smoke test, example validation, kernel benchmark guard |
-| `Node 24` | CI | the same on Node 24 |
+| `Node 24` | CI | audit, typecheck, full test suite with coverage thresholds, build, CLI smoke test, example validation, kernel benchmark guard (16.x: Node 24 only, `engines.node >= 24`; the 15.x / 14.x branches keep `Node 22` + `Node 24`) |
 | `Supply chain (Trivy, SBOM)` | CI | Trivy on dependencies and the container image, image smoke test, SBOM |
 | `Docs check` | CI | [`scripts/docs-check.ts`](../scripts/docs-check.ts): config snippets validated against schema v11, CLI commands and flags, links and anchors, image tags and version numbers (fails on stale versions) |
 | `JS client (Node 20)` | CI | `@winstonsayno/mcp-gateway-client` tests and build |
@@ -41,7 +40,7 @@ conclude `success` (or `skipped`):
 | Check | Workflow | Runs when |
 |---|---|---|
 | `Lint and render chart` | Helm | `deploy/**` changes |
-| `Load + faults (Node 22)` | Performance | gateway sources change |
+| `Load + faults (Node 24)` | Performance | gateway sources change (Node 22 on the 15.x / 14.x branches) |
 | `Compose example boots` | Deployment examples | examples, deployment docs, chart, Dockerfile or sources change |
 | `Kubernetes and Helm examples boot (kind)` | Deployment examples | idem |
 | `Upgrade + security regressions (real Redis)` | CI | every CI run (14.9.0; conditional until it has run green on `main`, then required) |
@@ -68,6 +67,14 @@ gate because they need the release to exist.
 Add a job to `required` only once it has run green on `main`; rename entries together with the job. The test
 `test/release-gate-13-4-0.test.ts` fails when a listed check is no longer a job name in the workflows or is missing
 from this page.
+
+## 17.0.0: released by owner decision with the gates open
+
+17.0.0 (npm `latest`, 2026-10-15) was **released by owner decision; external security review and dedicated-hardware soak not yet performed**. The project owner decided the release and signed it
+off; gates A (72 h soak on dedicated hardware), B (performance baseline on the same fixed hardware) and C (independent
+external security review) below have **not** been passed for 15.0, 16.0 or 17.0 — they are not redefined, relaxed or
+marked passed. The required CI checks above were green on the merge commit as for every release. Running A / B / C
+against 17.x is still open work ([docs/v15/gates.md](v15/gates.md) describes how).
 
 ## v15 gates
 

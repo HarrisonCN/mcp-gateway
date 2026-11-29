@@ -9,6 +9,311 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [17.0.7] - 2026-11-08
+
+### Fixed
+- Production Compose, Kubernetes and Helm examples enable DNS rebinding protection, Host checks and authentication lockout.
+- The plain Kubernetes manifest references an existing Secret. Reapplying the manifest preserves its credentials.
+- The Prometheus Compose example requires an operator-supplied key for both services. When migrating from an older example, rotate any previously used placeholder key.
+
+## [17.0.6] - 2026-11-08
+
+### Fixed
+- A2A task creation now enforces capacity, size and rate limits. Authenticated task lookups are
+  restricted to the creating client, including when the Agent Card is public.
+
+## [17.0.5] - 2026-11-06
+
+### Fixed
+- Aborted and timed-out requests release their transport resources as soon as best-effort upstream cancellation
+  starts. A stalled cancellation notification no longer holds the original Streamable HTTP response open.
+- Streamable HTTP notifications and gateway replies now have a POST deadline using the upstream connection timeout.
+  The bound covers waiting for headers and reading error bodies. These control-message timeouts preserve the channel.
+- HTTP error response bodies remain tracked until consumed or abandoned, allowing cancellation and channel close to
+  abort a stalled body reader.
+
+## [17.0.4] - 2026-11-06
+
+### Fixed
+- An SSE upstream that stalls before returning HTTP response headers now fails with a caught startup timeout and
+  closes its request. Previously, the separate endpoint-readiness promise could reject before it had a handler,
+  terminating a Node.js process using the default unhandled-rejection policy.
+- The same startup deadline covers opening HTTP and waiting for the endpoint event. HTTP and content-type failures
+  retain their existing errors, and an established SSE stream remains usable after the startup deadline.
+
+## [17.0.3] - 2026-11-06
+
+### Fixed
+- Cancelling a queued request or reaching its deadline now frees its `maxQueue` entry immediately on stdio, SSE,
+  Streamable HTTP and WebSocket upstreams. A new call can take that place while the original in-flight call is still
+  running. Other waiters keep their FIFO order.
+- The gateway checks the remaining timeout after acquiring a concurrency slot. A tool whose deadline has already
+  passed returns the usual timeout error before any request reaches the upstream.
+
+## [17.0.2] - 2026-11-05
+
+Security maintenance release for the 17.x line: dependency advisories published after 17.0.1 had turned the blocking
+`npm audit` and Trivy checks red on every pull request. **17.0.1 was prepared but never published** (no tag, GitHub
+release, npm version or image), so 17.0.2 is the first release after 17.0.0 and also ships the 17.0.1 SSE fix below.
+
+### Security
+- **zod 3.25 → 4.6.7** (GHSA-mrhx-c7xc-m3w5, high: memory exhaustion while validating oversized constrained
+  collections; no 3.x release is patched). The config schemas were migrated without changing what they accept or
+  produce: every config in `docs/`, `examples/` and the READMEs, plus each feature section given as `{}`, parses to the
+  same output as under zod 3 (377 inputs, schema v13 and the v12 migration reader). Object defaults use `.prefault()`
+  so nested defaults are still applied (zod 4's `.default()` no longer parses its value), and single-argument
+  `z.record()` calls name their key schema.
+- undici 6.29.0 → 6.29.1 (GHSA-4qv8-2p9j-2685, GHSA-xjj6-f33q-929c, GHSA-2m5v-pch6-74hx, GHSA-qrxm-fqhp-jwvm,
+  GHSA-9fm3-97px-rjf6), body-parser 1.20.8 → 1.20.9 (GHSA-27r3-jxmh-p828); qs, ip-address and fast-uri lockfile
+  updates (moderate).
+
+### Changed
+- Config errors other than a missing required value ("Required", unchanged) use zod 4's wording, e.g.
+  `Invalid option: expected one of "stdio"|"sse"|…` instead of `Invalid enum value. Expected 'stdio' | …`. Exact
+  error texts are not part of the frozen surface (docs/v17/freeze.md).
+- The exported config schemas (`RegionsSchema`, `DlpSchema`, … — names unchanged, `api/exports-surface.json`) are
+  zod 4 schemas: `.parse()` / `.safeParse()` behave as before, but they can no longer be composed into a caller's own
+  zod 3 schema. Plugin `configSchema` values are still accepted from zod 3 or 4 (any object with `safeParse`).
+- `bench/baseline.json`: `modules` / `moduleKb` re-based (+85 modules, +699 KB per profile) — zod 4 evaluates its 64
+  locale modules from every public entry point. Measured on one machine against 17.0.1: about +40 ms import time and
+  +15 MB RSS. Timing and memory baselines are unchanged.
+
+### Fixed
+- An API key whose `${VAR}` reference is unset again reports `references environment variable … which is not set`
+  under zod 4 (the check runs as a refinement inside the key union; expansion runs after it) instead of a bare
+  `Invalid input`.
+
+## [17.0.1] - 2026-10-18 (not published; shipped in 17.0.2)
+
+Compatible maintenance release for the 17.x line. Existing dedicated-hardware and external-review work remains open.
+
+### Fixed
+- Bound complete SSE lines and cumulative multiline event data to the parser's existing character limit, including
+  newline-terminated input. Empty decoded chunks preserve split CRLF pairs. Parser or consumer failures cancel the
+  upstream reader and release its lock while retaining the original error.
+
+## [17.0.0] - 2026-10-15
+
+**17.0.0 — stable release by owner decision** (npm dist-tags `latest` and `next`; images `:17.0.0`, `:17.0`, `:17`, `:latest`). Same code as 17.0.0-rc.1 (the frozen 17.0 list); only the version, the release documentation and the channel policy change.
+
+> **Released by owner decision; external security review and dedicated-hardware soak not yet performed.**
+> The project owner decided and signed off this release (2026-10-15). **None of the release gates has been passed:** gate A (72 h soak on dedicated hardware, two instances + Redis, fault injection) and gate B (performance baseline against 14.9 on the same fixed hardware) have not been run, and gate C (an independent external security review of the 17.0 surface) has not been performed. The gates are not redefined or relaxed — this release is an owner decision taken while they are open. 15.0.0 and 16.0.0 never shipped as stable releases; 17.0.0 is the first stable release after 14.9.2 and contains all of the 15.x and 16.x development lines. Test it in staging before production. The [release gates](docs/release-gates.md) document what is still outstanding.
+
+### Upgrading from 14.9.x
+
+17.0.0 is a major release that includes every breaking change of 15.0, 16.0 and 17.0. Read [migrating to v15](docs/migrating-to-v15.md), [v16](docs/migrating-to-v16.md) and [v17](docs/migrating-to-v17.md) before upgrading. In short:
+
+- **Node.js ≥ 24** (`engines.node`); the image runs on `node:24-alpine`.
+- **Config schema v13 only.** `version: 12` (and older) files are refused at start with a hint; a file without `version:` is read as v13. Rewrite files with `mcp-gateway config migrate --to v13 --in-place -c <file>` (17.0 still reads older files for the migration; `config rollback` restores the backup).
+- **Plugin API v6 only.** `apiVersion: 5` is refused; hooks must return `{ action }` outcomes (`mcp-gateway plugin migrate --to v6 <file>`). **Inline module plugins are removed** — module plugins run with `runtime: worker` or `process` (WASM components unchanged).
+- **`/mcp` no longer serves MCP revision 2024-11-05**; the stateless 2026-07-28 core is served next to the handshake revisions.
+- Rollback: pin `@winstonsayno/mcp-gateway@v14-lts` (14.9.2) or image `:14` and restore the config backup written by `config migrate --in-place`.
+
+### Release channels
+
+- npm `latest` and `next` → 17.0.0; npm `v14-lts` → 14.9.2 (pinned 14.x line for existing users); `canary` keeps the last prerelease (17.0.0-rc.1).
+- Images: `:latest`, `:17`, `:17.0`, `:17.0.0`; `:14` / `:14.9` / `:14.9.2` unchanged.
+- 14.9.x (`maint/14.9.x`, npm `v14-lts`, image `:14`) gets security and critical bug fixes — see [versions](docs/versions.md).
+
+### Changed
+
+- Version 17.0.0; plugin compatibility row 17.0 (plugin API v6 only) is `shipped` (was "frozen (prerelease)").
+- README, deployment docs, Helm chart and examples name 17.0.0 / image `:17` with schema v13 configs.
+- `docs/versions.md`, `SECURITY.md`, `docs/release-gates.md`, `docs/v17/freeze.md`, `docs/ROADMAP.md`: 17.x is the current line; the gate status is written down as above (owner sign-off given; gates A, B and C not passed).
+
+## [17.0.0-rc.1] - 2026-10-15
+
+**Release candidate on `canary` — the 17.0 list is frozen** (npm dist-tag `canary`, image `:17.0.0-rc.1` only — not for production; `latest` stays on 14.9.x and `next` on the 15.0 release candidate). From this release until 17.0.0 ships, the [17.0 freeze list](docs/v17/freeze.md) changes only by additions. **A frozen list is not a passed gate:** 15.0.0 has not shipped (gates A / B / C open, [v15 gates](docs/v15/gates.md)), 16.0.0 is a release candidate, and stable 17.0.0 needs the v17 gates — **17.0.0 GA is blocked while A / B / C are open.**
+
+### Changed
+
+- **17.0 freeze**: `docs/v17/freeze.md`, `docs/migrating-to-v17.md` and `docs/deprecations.md` say "frozen from 17.0.0-rc.1" (no longer a proposal).
+- **Plugin compatibility**: the 17.0 row (plugin API v6 only) is `frozen` — shown as "frozen (prerelease)"; `pluginApiSupport('17.x')` reports `frozen: true`. It becomes `shipped` only with a 17.0.0 GA. The 16.9 row (v5 – v6) stays a proposal.
+- **SDK export surface** re-recorded at 17.0.0-rc.1 as the frozen list (`api/exports-surface.json`, 705 exports, nothing dropped since alpha.2).
+- `docs/versions.md`: the planned 15.x maintenance line (`v15-lts`, image `:15`) is written down as **planned, not active** — it starts only once 15.0.0 and 17.0.0 are stable.
+
+### Fixed
+
+- The unknown top-level key error on a `version: 13` file named "config schema v12" (the internal form it is checked in); it now names the schema the file declares (`config schema v13`). v12 files read by the migration tooling keep "config schema v12". Found by the 17.0.0-alpha.1 install check.
+
+### Tests
+
+- `test/v17-freeze-17-0-0-rc1.test.ts` (written first; failing-before 5/5 → `v17rc1-failing-before`): F1 freeze doc frozen + gates still required, F2 no proposal status, F3 compatibility row frozen (never shipped), F4 SDK surface re-recorded with nothing dropped, F5 `v15-lts` planned, not active.
+- History tests follow the freeze: `test/v16-freeze-16-0-0-rc1.test.ts` R4 (17.0 row frozen), `test/v17-sdk-surface-17-0-0.test.ts` E5, `test/plugin-sdk-15-2-1.test.ts` C2 / C3.
+- `test/v15-changes-15-0-0.test.ts` C3: the unknown-key message names v13 for a v13 file and v12 for a v12 file read by the migration tooling (failing-before → `v17rc1-msg-failing-before`).
+
+## [17.0.0-alpha.2] - 2026-10-15
+
+**Development prerelease — 17.0 SDK surface** (npm dist-tag `canary`, image `:17.0.0-alpha.2` only — not for production; `latest` stays on 14.9.x and `next` on the 15.0 release candidate). The 17.0 list is a **proposal** until 17.0.0-rc.1 ([17.0 freeze list, draft](docs/v17/freeze.md)). 15.0.0 has not shipped (gates A / B / C open, [v15 gates](docs/v15/gates.md)); stable 17.0.0 needs its own gates — **17.0.0 GA is blocked while A / B / C are open.**
+
+### Added
+
+- **SDK export surface record**: `api/exports-surface.json` lists every export (value or type) of the package entry points `.`, `./gateway`, `./edge` and `./testing` (705 at 17.0.0-alpha.2: 389 values, 316 types), computed from the TypeScript sources by `scripts/sdk-surface.ts` (compiler API). `npx tsx scripts/sdk-surface.ts` exits 1 when a recorded export disappears (the surface may only grow); `--record [--at <version>]` re-records it at a freeze point. Recorded as a proposal; 17.0.0-rc.1 re-records it as the frozen list.
+- `docs/v17/freeze.md` (draft): the 17.0 changes (plugin API v6 only, no inline module plugins, schema v13 only), the mechanically checked surfaces (config schema v13, plugin API v6, SDK exports), what stays as in 16.x and what is not frozen (deep imports among them).
+
+### Tests
+
+- `test/v17-sdk-surface-17-0-0.test.ts` (written first; failing-before: module missing → `sdk1702-failing-before`): E1 the record covers every `package.json` export, sorted, with its version; E2 only growth, a removed export is reported (exit 1); E3 recorded value exports equal the runtime exports of each entry point; E4 `./testing` carries the plugin-author surface; E5 the freeze doc.
+
+## [17.0.0-alpha.1] - 2026-10-15
+
+**Development prerelease — first 17.0 breaking prerelease** (npm dist-tag `canary`, image `:17.0.0-alpha.1` only — not for production; `latest` stays on 14.9.x and `next` on the 15.0 release candidate). The removals announced by 16.9.0-canary.0 take effect; the 17.0 list is a **proposal** until 17.0.0-rc.1 ([migrating to v17](docs/migrating-to-v17.md#1700-alpha1-npm-canary)). 15.0.0 has not shipped (gates A / B / C open, [v15 gates](docs/v15/gates.md)); 16.0.0 and 17.0.0 stable need their own gates — **17.0.0 GA is blocked while A / B / C are open.**
+
+### Breaking (17.0)
+
+- **Plugin API v6 only.** `PLUGIN_API_MIN_VERSION` is 6: an `apiVersion: 5` plugin (module or programmatic) is refused at load with the `mcp-gateway plugin migrate --to v6 <file>` hint. Every hook — programmatic plugin objects included — must return `{ action }` outcomes; a v4-era shape (`{ deny }`, `{ respond }`, `{ arguments }`, a whole response from `onResponse`) fails the hook (fail closed, `-32006` unless `failure: open`). `definePlugin` and the `plugin init` template write `apiVersion: 6`. Plugin compatibility table: 17.0 loads v6 only.
+- **No inline module plugins.** `runtime: inline` (with or without `allowInline`) and a stray `allowInline` are configuration errors; `loadPlugin` refuses `runtime: inline` before importing the module. Module plugins run in a `worker` (default) or `process`. Plugin objects passed through the embedding API still run in process.
+- **Config schema v13 only.** `version: 12` is refused with the `config migrate --to v13 --in-place` hint (v11 keeps its own message). A file without `version:` is read as schema v13. `CONFIG_SCHEMA_VERSION` is 13; `init`, the desktop profile, portable / distributed configs, the Helm chart, the Kubernetes / Compose / Docker examples and every file under `examples/` are `version: 13`. The migration tooling (`config migrate / diff --to v12 | v13`, `config rollback`, docs-check) still reads older files.
+- The 17.0 config deprecations (`v17.plugins.<i>.inline`, `v17.plugins.<name>.api-v5` / `legacy-outcome`, `schema.v12`) are gone — they are errors now.
+
+### Changed
+
+- `config migrate --to v13` targets 17.0: an inline module plugin becomes `runtime: worker` and is listed under *pending* (`v17.plugins.<i>.inline` — a plugin with `onRequest` / `routes` needs a person), `allowInline` is dropped (also from a 16.x v13 file), and an unversioned file that already is valid v13 only gets `version: 13`.
+- `schema/v13/config.schema.json` (frozen from 16.0.0-rc.1) is unchanged: it describes the 16.x v13 format, including `allowInline`; 17.0 adds the plugin API v6 rule on top (one listed exception in `test/v13-tooling-16-0-2.test.ts` J3).
+- `examples/plugins/tool-quota`: `pluginTrust` moved under `features` (the example did not validate as v13).
+
+### Tests
+
+- `test/v17-core-17-0-0.test.ts` (written first; failing-before 6/7 → `v17core-failing-before`; K7 is a guard that already held): K1 v6 only, K2 no inline module plugins, K3 v6 outcomes for every plugin, K4 v12 refused / tooling reads v12, K5 unversioned = v13, K6 codemod, K7 no 17.0 deprecations left.
+- Expected churn in older tests (exploratory full run: 206 failed in 66 files before the fixture work): 41 files' fixtures `version: 12` → 13, 7 files' plugins `apiVersion: 5` → 6. History tests (v13-schema, v16-prep, v15-changes, v14-prep, rc-migration, core-v2, fuzz, plugin-runtime-extra, reload, v13-tooling J6) keep their v12 / 16.x assertions through `validateV12ForMigration` and assert the 17.0 refusal next to them; reload's transactional plugin tests use worker plugins. `plugin-devkit-15-2-0` D2 / D4 (inline is now a config error — new assertion), `v13-codemod-15-9-1` C1 / C2 / C4 / C5 (inline → worker + the pending entry), `v13-tooling-16-0-2` J3 (listed exception) / J4 / J6, `v10` (schema 13); found by the local full suite: `v7` (distributed config is v13; failing-before `v7-1701-failing-before`).
+
+## [16.9.0-canary.0] - 2026-10-15
+
+**Development prerelease — v17 preparation** (npm dist-tag `canary`, image `:16.9.0-canary.0` only — not for production; `latest` stays on 14.9.x and `next` on the 15.0 release candidate). Every removal planned for 17.0.0 is announced one minor ahead and plugin API v6 is available early; the 17.0 list is a **proposal** until 17.0.0-rc.1 ([migrating to v17](docs/migrating-to-v17.md)). 15.0.0 has not shipped (gates A / B / C open, [v15 gates](docs/v15/gates.md)); 16.0.0 is at rc.1 on `canary` and needs its own gates.
+
+### Added
+
+- **Plugin API v6** (the 17.0 contract, loadable now): hooks return `{ action }` outcomes only — a v4-era shape (`{ deny }`, `{ respond }`, `{ arguments }`, a whole response from `onResponse`) fails the hook (fail closed, `-32006` unless `failure: open`); a v6 module plugin is refused with `runtime: inline` (so it has no `onRequest` / `routes`). `PLUGIN_API_VERSION` is 6, `PLUGIN_API_MIN_VERSION` stays 5: 16.9 loads v5 and v6. Hooks see the contract the plugin declared in `ctx.apiVersion` (a v5 plugin keeps seeing 5). Plugin compatibility table: `16.0.0 – <16.9.0` v5 (frozen, prerelease), `16.9.0 – <17.0.0` v5 – v6 (proposal), 17.0 v6 (proposal).
+- **17.0 deprecations** (`DEPRECATED (removed in 17.0.0)`, listed by `GET /admin/deprecations`; [deprecations](docs/deprecations.md#planned-removals-in-1700-announced-1690-canary0)): `v17.plugins.<name>.api-v5` (a loaded v5 module plugin), `v17.plugins.<name>.legacy-outcome` (a v5 module plugin hook returned a v4-era outcome; it keeps working), `v17.plugins.<name>.http-hooks` (a plugin with `onRequest` / `routes`), `v17.plugins.<i>.inline` (a schema v13 file with an inline module plugin; also listed by `mcp-gateway validate`). Schema v12 files and the `v16.*` items stay reported as before (removed in 17.0.0).
+- **Codemod** `mcp-gateway plugin migrate --to v6 <file> [--in-place] [--json]` (`migratePluginSource` in `src/plugins/migrate-v6.ts`): `apiVersion: 5` → 6, literal v4-era outcomes → `{ action }`, a report of what needs a person (`onResponse` returns, HTTP hooks, a missing `apiVersion`); dry run by default, `--in-place` keeps `<file>.bak`; idempotent.
+- `docs/migrating-to-v17.md` (proposal): plugin API v6, runtimes, HTTP hooks, schema v13 only (a file without `version:` is read as v13 in 17.0), the codemod.
+
+### Tests
+
+- `test/v17-prep-16-9-0.test.ts` (written first; failing-before: modules missing → `v17prep-failing-before`): P1 v5 and v6 load / table, P2 v4-era outcomes (v6 fails closed in a worker, v5 works inline and is recorded), P3 v6 refused inline, P4 load-time deprecations, P5 v13 config deprecation, P6 codemod + CLI.
+- Adjusted for the 16.9 behaviour (expected changes): `test/v13-schema-16-0-0.test.ts` S7 (a migrated v13 file with an inline plugin now lists `v17.plugins.1.inline`), `test/v16-freeze-16-0-0-rc1.test.ts` R4 (the frozen v5 range ends at 16.9.0), `test/plugin-sdk-15-2-1.test.ts` C2 (16.9 row), `test/v5.test.ts` / `test/v8.test.ts` (`PLUGIN_API_VERSION` ≥ 5).
+- Found by the local full suite (failing-before `v169-fix-failing-before`): `test/plugins.test.ts` (a v5 plugin's hooks see `ctx.apiVersion` 5; a v6 plugin sees 6 — new assertion), `test/v13-codemod-15-9-1.test.ts` C1 (after `config migrate --to v13` every 16.0 deprecation is resolved and exactly `v17.plugins.1.inline` remains), `test/v13-tooling-16-0-2.test.ts` J4.
+
+### Changed
+
+- `scripts/docs-check.ts`: the `v17.*` deprecations are advisory in docs (they describe valid 16.x configs; 17.0 refuses those forms at load, which docs-check then reports) — before, an `allowInline` v13 example was mislabelled a "schema v11 field".
+
+## [16.2.0-canary.0] - 2026-10-15
+
+**Development prerelease — first 16.2 canary** (npm dist-tag `canary`, image `:16.2.0-canary.0` only — not for production; `latest` stays on 14.9.x and `next` on the 15.0 release candidate). Multi-region control plane 2.0. 15.0.0 has not shipped (gates A / B / C open, [v15 gates](docs/v15/gates.md)); 16.0.0 is at rc.1 on `canary` and needs its own gates.
+
+### Added
+
+- **Revocation propagation SLO** ([multi-region](docs/guides/multi-region.md#control-plane-20-1620-canary0-development-prerelease)) — `regions.consistency.revocationSloMs` (integer ≥ 100, default `maxStalenessMs`). When a revocation issued in another region first reaches this one, its latency is measured (this region's clock minus the issuing region's revocation time, corrected by that peer's observed clock skew; never negative). A slower one is a breach: counted, on the operations console timeline as the new kind `revocation-slo` (warning) and exported as `mcp_gateway_region_revocation_slo_breaches_total`, next to `mcp_gateway_region_revocation_slo_seconds` and `mcp_gateway_region_revocation_propagation_seconds{quantile}`. `GET /admin/regions/report` gains `revocationPropagation` (`sloMs`, `samples`, `breaches`, p50 / p99 / max over the last 200, 20 most recent samples). Own-region and store-relayed revocations are not sampled. A peer's skew is now recorded before its revocations are merged in a sync round, so the correction uses the same exchange.
+- **Cross-region rollup** — each region adds its own figures to the sync exchange (cost ledger since the start of the UTC day, total and by tenant; kept call lineage by outcome). `GET /admin/regions/rollup` lists every region (`self` / `fresh` / `stale` / `missing`, `asOf`, `lagMs`) with the sums (`total.costs`, `total.byTenant`, `total.lineage`) and `complete` (every peer fresh with figures). The operations console cluster view shows it under `regions.rollup`, with the propagation summary. A malformed rollup, or one claiming another region, is ignored.
+- **Region-qualified lineage** — with `regions` configured, lineage records (`GET /admin/ops/lineage/:requestId`, `?correlationId=`) carry `region` and `globalId` (`<region>:<requestId>`, unique across regions). `GET /admin/regions/lineage/:globalId` resolves one from any region (its own record, or the peer's fetched with the peer `apiKey`; `404` unknown region / call, `400` without a region part, `502` peer unreachable). Gateways without `regions` keep the 15.1 lineage shape.
+- Feature context (`FeatureContext`) gains optional `costRollup`, `lineageSummary`, `lineage` (used by the regions module).
+
+### Tests
+
+- `test/regions-control-plane-16-2-0.test.ts` (written first; failing-before 8/8 → `regions162-failing-before`): propagation latency with skew correction, breaches and quantiles; never-negative latency and the default SLO; config validation; `mergeRollups` (sums, statuses, completeness); peer rollups only from configured peers and only when well formed; two in-process regions: rollup of costs + lineage across regions and on the console cluster view, region-qualified lineage resolvable from either region, an SLO breach under an injected partition (report, metrics, timeline).
+
+## [16.1.0-canary.1] - 2026-10-15
+
+**Development prerelease — second 16.1 canary** (npm dist-tag `canary`, image `:16.1.0-canary.1` only — not for production; `latest` stays on 14.9.x and `next` on the 15.0 release candidate). It adds change notifications for stateless MCP 2026-07-28 callers. 15.0.0 has not shipped (gates A / B / C open, [v15 gates](docs/v15/gates.md)); 16.0.0 is at rc.1 on `canary` and needs its own gates.
+
+### Added
+
+- **`subscriptions/listen`** ([MCP 2026-07-28 subscriptions](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/subscriptions); [client compatibility](docs/guides/client-compatibility.md#mcp-2026-07-28-1610-canary0)) — the 2026-07-28 replacement for the GET stream and `resources/subscribe`, for callers without a session:
+  - the request (header validation as for every modern request) answers with a long-lived SSE response; a client that does not accept `text/event-stream` gets `400`;
+  - first message `notifications/subscriptions/acknowledged` with the agreed filter: `toolsListChanged` / `promptsListChanged` / `resourcesListChanged` as asked, `resourceSubscriptions` limited to URIs the caller's scope can route to a server that supports resource subscriptions (at most 100 per listen);
+  - then `notifications/tools/list_changed`, `notifications/prompts/list_changed`, `notifications/resources/list_changed` (computed per caller scope, as for sessions) and `notifications/resources/updated`, each with `_meta["io.modelcontextprotocol/subscriptionId"]` = the listen request's id; types the caller did not ask for are never sent;
+  - upstream `resources/subscribe` is shared with sessions and released when the last subscriber (session or listener) goes; closing the stream ends the subscription;
+  - the gateway ends a listener gracefully — a `resultType: "complete"` response carrying the subscription id — on shutdown and when an auth reload removes the key that opened it; SSE keepalive comments as on session streams; at most `mcp.maxSessions` open listeners (`503` beyond).
+- `server/discover` advertises `tools.listChanged`, `resources.listChanged` / `subscribe` and `prompts.listChanged`.
+
+### Tests
+
+- `test/mcp-subscriptions-16-1-1.test.ts` (written first; failing-before 5/6 → `subs1611-failing-before`; S6, header validation, already held from canary.0): S1 acknowledgment + agreed filter + SSE required, S2 tagged tools/list_changed and no unrequested types, S3 resources/updated, S4 closing releases the upstream subscription, S5 scope, S6 header validation, S7 graceful end on shutdown; S8 (key removed by an auth reload) added after the first green run, for the documented behaviour.
+- `test/compat-matrix-13-6-0.test.ts`: when the Python SDK's auto mode stays on 2026-07-28 it also opens `subscriptions/listen` with the SDK's own `listen()` and checks the acknowledgment (passes locally with `mcp==2.3.0`).
+
+## [16.1.0-canary.0] - 2026-10-15
+
+**Development prerelease — first 16.1 canary** (npm dist-tag `canary`, image `:16.1.0-canary.0` only — not for production; `latest` stays on 14.9.x and `next` on the 15.0 release candidate). 16.1 was conditional on a new MCP specification revision; [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) was published on 2026-07-28. This canary makes `/mcp` dual-era. 15.0.0 has not shipped (gates A / B / C open, [v15 gates](docs/v15/gates.md)); 16.0.0 is at rc.1 on `canary` and needs its own gates.
+
+### Added
+
+- **MCP 2026-07-28 on `/mcp`, statelessly** ([client compatibility](docs/guides/client-compatibility.md#mcp-2026-07-28-1610-canary0)), additive — the handshake revisions (2025-11-25, 2025-06-18, 2025-03-26) and their sessions are unchanged:
+  - **`server/discover`** without a session: `supportedVersions` (2026-07-28 first, then the handshake revisions allowed by `mcp.protocolVersions`), `capabilities`, `_meta["io.modelcontextprotocol/serverInfo"]`, `instructions`, `ttlMs` / `cacheScope`. A bare probe without `_meta` gets the same answer, so dual-era clients (the official Python SDK `mcp` 2.x in `mode="auto"`) stay on 2026-07-28 instead of falling back — 13.6–16.0 answered `-32601`.
+  - A request without `Mcp-Session-Id` that declares `params._meta["io.modelcontextprotocol/protocolVersion"]` is served without a session: `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, `prompts/get`, `completion/complete`, through the same authentication, scopes, policy, rate limits, audit and lineage as a session request. Results carry `resultType: "complete"` and `_meta` serverInfo; list / read results carry `ttlMs` (30 s) and `cacheScope: "private"`.
+  - Streamable HTTP server validation: `MCP-Protocol-Version` must equal the `_meta` version, `Mcp-Method` the method, `Mcp-Name` the tool / prompt name or resource URI (Base64 sentinel `=?base64?…?=` decoded) → otherwise `400` + `-32020` HeaderMismatch. A version that is not served statelessly → `400` + `-32022` with `data.supported` / `data.requested`. Methods 2026-07-28 removed (`ping`, `logging/setLevel`, `resources/subscribe` / `unsubscribe`) and unknown methods → `404` + `-32601`; one message per POST (a batch is `400` `-32600`); resource not found is `-32602` in this mode.
+  - `mcp.protocolVersions` accepts `2026-07-28`: without the key everything is served; a list without it turns the stateless core off (a bare `server/discover` keeps the old `-32601`); a list naming only it makes `/mcp` modern-only (`initialize` → `400` + `-32022` naming the supported revision).
+  - Not in this canary: `subscriptions/listen`, Multi Round-Trip Requests (upstream sampling / elicitation / roots are unavailable to stateless callers), the tasks extension, per-request `logLevel`, `x-mcp-header` parameters, speaking 2026-07-28 to upstream servers.
+
+### Tests
+
+- `test/mcp-modern-16-1-0.test.ts` (written first; failing-before 6/7 → `mcpmodern-failing-before`; M7, the unchanged handshake path, passed before): M1 discover, M2 stateless tools with scopes, M3 header validation incl. Base64 sentinel, M4 unsupported versions and the pin without 2026-07-28, M5 removed methods / batches, M6 resources and prompts (-32602), M7 handshake unchanged, M8 config + modern-only pin. During implementation: M6 found that an upstream's own `-32601` must stay HTTP 200 (404 only for methods the gateway lacks), and the "unknown resource" case needed a caller with no resource server in scope (the fixture answers any URI); M4 / M8 were added for the pinned cases.
+- `test/compat-matrix-13-6-0.test.ts`: the `server/discover` check now expects a DiscoverResult (and `-32020` for a header-only probe); the Python SDK check accepts `2026-07-28` for `mode="auto"`. Locally with `mcp==2.3.0` (the version CI pins): auto mode stays on 2026-07-28 and calls a tool statelessly; session mode on 2025-11-25 unchanged.
+
+## [16.0.0-rc.1] - 2026-10-14
+
+**Release candidate prerelease — first 16.0 release candidate** (npm dist-tag `canary`, image `:16.0.0-rc.1` only — not for production; `latest` stays on 14.9.x and `next` on the 15.0 release candidate until 15.0.0 is stable). From this release the [16.0 freeze list](docs/v16/freeze.md) is **frozen**. A frozen list is not a passed gate: 15.0.0 has not shipped (gates A / B / C open, [v15 gates](docs/v15/gates.md)) and stable 16.0.0 needs its own gates (A / B against the 15.0 baseline, an incremental external security review).
+
+### Changed
+
+- **The 16.0 list is frozen** (docs/v16/freeze.md, docs/migrating-to-v16.md, docs/deprecations.md, the schema v13 title and code headers): the "proposal until 16.0.0-rc.1" wording is gone; until 16.0.0 ships there are no further removals, renames or changed meanings, additions that cannot break a client stay allowed (CHANGELOG "Additions after the freeze"), and later release candidates only fix blocking problems. `config migrate --to v13 --dry-run` prints "Schema v12 → v13 (16.0, frozen from 16.0.0-rc.1)".
+- **Plugin compatibility**: the 16.0 row (plugin API v5; inline module plugins need `allowInline: true`) is **frozen (prerelease)**, not *shipped* — it becomes shipped only with a 16.0.0 GA. New row status `frozen` in `PLUGIN_COMPATIBILITY`; `pluginApiSupport()` returns `frozen: true` for it (additive; `proposal: true` stays for 17.0). docs/guides/plugin-compatibility.md regenerated and explains the status.
+- **CI for the 16.x line runs the gateway on Node.js 24 only** (`engines.node >= 24` since 16.0.0-alpha.1): the `Node ${{ matrix.node }}` matrix is `[24]`; Docs check, Supply chain, MCP compat matrix, Multi-instance reliability, Upgrade + security regressions, Performance (`Load + faults (Node 24)`, module cost report) and Release assets use Node 24; the Deployment examples' Docker Hub fallback builds on `node:24-alpine` (it still named `node:22-alpine`, unlike the Dockerfile). The release gate's required checks drop `Node 22` (scripts/required-checks.json, docs/release-gates.md). The JS client jobs keep Node 20 / 22 / 24 (separately versioned package); maint/14.9.x and release/15.0.x keep their own Node 22 + 24 CI.
+
+### Added
+
+- **Frozen-surface guard for config schema v13**: `schema/v13/frozen-surface.json` (shipped in the package) records every key path and enum / const value of schema v13 at 16.0.0-rc.1 (284 entries); `scripts/v13-surface.ts` (`npx tsx scripts/v13-surface.ts` exits 1 on a break; `--record --at <version>` only at a freeze point) and the test fail when an entry disappears or an enum narrows, while new keys pass. if / then / else conditions are cross-key constraints and not counted as surface. Outside the loader's import graph (startup bench unchanged).
+
+### Tests
+
+- `test/v16-freeze-16-0-0-rc1.test.ts` (written first; failing-before 6/6 → `v16rc1-failing-before`): R1 freeze doc frozen + gates still required, R2 migration guide / deprecations without "proposal", R3 schema title and headers, R4 compat 16.0 "frozen (prerelease)" / 17.0 proposal, R5 frozen surface (and the guard catches a removed key and a narrowed enum), R6 CI Node 24 only + release gate. After the failing-before run, R5 showed that conditional `if/then` branches kept a deleted key on the surface → the surface walk skips conditions.
+- `test/plugin-sdk-15-2-1.test.ts` C2 expects `frozen: true` for 16.x; `test/release-gate-13-4-0.test.ts` uses `Kotlin client` as its pending example (no `Node 22` check on 16.x).
+
+## [16.0.0-alpha.2] - 2026-10-14
+
+**Development prerelease — second alpha of 16.0** (npm dist-tag `canary`, image `:16.0.0-alpha.2` only — not for production; `latest` stays on 14.9.x and `next` on the 15.0 release candidate). It completes the schema v13 tooling planned for alpha.2 in [migrating to v16](docs/migrating-to-v16.md); the 16.0 list stays a proposal until 16.0.0-rc.1. 15.0.0 itself has not shipped — its gates A / B / C are still open ([v15 gates](docs/v15/gates.md)) — and stable 16.0.0 needs its own gates.
+
+### Added
+
+- **`schema/v13/config.schema.json`** (JSON Schema draft-07, shipped in the npm package): generated from the code (`buildV13ConfigSchema` in `src/config/v13-schema.ts`, `npx tsx scripts/gen-schema-v13.ts [--check]`) from the v12 schema plus the v13 rules — `version: 13`; module plugins take only `runtime` (`isolation` is for WASM components: `tenant | client | shared`); `runtime: inline` needs `allowInline: true`, and `allowInline` is allowed only there; no `2024-11-05` in `mcp.protocolVersions`. The loader stays the authority for what the schema leaves to the runtime (feature section bodies); the module declaration schema is unchanged (`schema/v12/module.schema.json`). The builder is outside the loader's import graph (startup bench unchanged).
+- **`mcp-gateway config rollback` for v13**: undoes `config migrate --to v13 --in-place` by restoring `<file>.pre-v13.bak` (the v13 file is kept as `<file>.v13.bak`). New `--to v12 | v11`: required when both a pre-v13 and a v11 backup exist; without it the command uses the only backup there is (v11 as before). `config migrate --to v13 --in-place` now names the rollback command.
+- **`docs-check` checks every current config in its v13 form**: `version: 13` fences are accepted and validated (loader + `schema/v13`); v12 / unversioned configs are run through the `--to v13` codemod and the result is validated against `schema/v13/config.schema.json`, so the docs can switch to v13 mechanically when 16.0 becomes `latest` (126 configs checked, 0 findings). The summary line reports the count.
+
+### Decided
+
+- **A config file without `version:`** is read as schema v12 in all of 16.x, without the `schema.v12` notice (the 14.x / 15.x docs write configs that way, and the docs stay on v12 while `latest` cannot read v13); every 16.0 removal in it is still reported (`v16.*`). 17.0.0 will read an unversioned file as schema v13, so a file without `v16.*` notices keeps working unchanged. Replaces the alpha.1 "revisit by rc.1" note; documented in docs/migrating-to-v16.md and docs/v16/freeze.md.
+
+### Tests
+
+- `test/v13-tooling-16-0-2.test.ts` (written first; failing-before: module missing → `v13tooling-failing-before`): J1 schema file generated / compiles / ships, J2 the JSON Schema states the v13 rules, J3 loader ⇔ schema agree on the rule cases, J4 docs-check validates v13 fences and the v13 form of v12 fences, J5 `config rollback` after `--to v13 --in-place` (and `--to` with both backups), J6 the unversioned-file decision. After the failing-before run: J4's count expectation corrected (a fence the loader refuses is not checked in its v13 form), J5 given a 120 s timeout (seven CLI runs) and the J4 fixture copies `README.md`.
+- `test/mcp-endpoint.test.ts` "applies the gateway rate limit to tools/call": the alpha.2 full run failed it once — with `limit: 1` and the sliding window's minute-aligned buckets, two calls that straddle a 60 s boundary are both allowed (estimated 0.99 < 1). The test now uses a 1 h window (test-only change; the limiter is unchanged).
+
+## [16.0.0-alpha.1] - 2026-10-14
+
+**Development prerelease — first alpha of 16.0** (npm dist-tag `canary`, image `:16.0.0-alpha.1` only — not for production; `latest` stays on 14.9.x and `next` on the 15.0 release candidate). It implements the 16.0 changes announced in 15.9 ([migrating to v16](docs/migrating-to-v16.md), [v16 freeze](docs/v16/freeze.md)); the list stays a proposal until 16.0.0-rc.1. 15.0.0 itself has not shipped — its gates A / B / C are still open ([v15 gates](docs/v15/gates.md)) — and stable 16.0.0 needs its own gates (A/B against the 15.0 baseline, an incremental external security review).
+
+### Breaking (proposal)
+
+- **Config schema v13** (`version: 13`): schema v12 with the 16.0 rules enforced — a module plugin takes only `runtime` (the 14.3 `isolation: worker | process | inline` alias is a configuration error; WASM components keep `isolation: tenant | client | shared`); an inline module plugin (`runtime: inline`) needs `allowInline: true` on its entry, and `allowInline` anywhere else is an error; `mcp.protocolVersions` must not name `2024-11-05`.
+- **Schema v12 files** are read as in 15.x; an explicit `version: 12` file is reported once as `schema.v12` (removed in 17.0.0). The v12-only uses keep working and stay reported — `v16.plugins.<i>.isolation` / `v16.plugins.<i>.inline` are now marked removed in 17.0.0, and `2024-11-05` in a v12 `mcp.protocolVersions` is ignored. A file without `version:` is read as v12 without the `schema.v12` notice (alpha decision, revisited by 16.0.0-rc.1).
+- **`/mcp` no longer negotiates MCP revision 2024-11-05**: a client that asks for it gets the newest revision (2025-11-25) and decides whether to continue, as the spec says; the request is reported once (`v16.mcp.protocol-2024-11-05`). `2025-11-25`, `2025-06-18` and `2025-03-26` are unchanged. Upstream servers on 2024-11-05 (including HTTP+SSE) are still adapted as before.
+- **Node.js 24**: `engines.node` is `>=24.0.0` and the container image is built on `node:24-alpine`. npm only warns on older Node.js; 16.x is not supported there and keeps reporting `v16.node.<major>`.
+
+### Changed
+
+- `mcp-gateway config migrate --to v13` now writes a schema v13 file: `isolation` → `runtime`, `allowInline: true` on inline module plugins, `2024-11-05` dropped from `mcp.protocolVersions` (a list that named only it is removed), `version: 13`; the result is validated as v13 before anything is written; a v13 file is checked and left as it is. Default output `<name>.v13.<ext>`; `--in-place` keeps `<file>.pre-v13.bak` (the file 15.x can read).
+- Docs and examples stay on schema v12 while npm `latest` is a release that cannot read v13 (`docs-check` does not report the `schema.v12` notice).
+
+### Not in this alpha
+
+- A generated `schema/v13/config.schema.json` (editors keep `schema/v12`), and a `config rollback` for v13 (copy the `.pre-v13.bak` file back). Planned before 16.0.0-rc.1.
+
+### Tests
+
+- `test/v13-schema-16-0-0.test.ts` (written first; failing-before 8/8 → `v13schema-failing-before`): S1 v13 loads, S2 alias refused (WASM isolation kept), S3 `allowInline`, S4 2024-11-05 refused in v13 / ignored + reported in v12, S5 `schema.v12` notice, S6 `/mcp` negotiation (2024-11-05 → 2025-11-25; upstream adaptation unchanged), S7 codemod writes v13 that loads and is idempotent, S8 `engines.node`. The S6 fixture was corrected after the failing-before run to the test helper's `base` URL and operator header.
+- Updated for 16.0 behaviour: `test/v13-codemod-15-9-1.test.ts` (the codemod now writes v13), `test/v16-prep-15-9-0.test.ts` (plugin ids removed in 17.0.0; explicit v12 files also report `schema.v12`), `test/mcp-endpoint.test.ts` (a 2024-11-05 request negotiates 2025-11-25).
+- Also updated: the "unsupported future version" probes in `test/v5`, `v8`, `v9`, `v10`, `v11`, `migrate-bench` and `core-v2-14-0-0` use `version: 14` (13 is read now; the message names `version: 13` and `version: 12`); `core-v2-14-0-0` and `v15-changes-15-0-0` expect the `schema.v12` notice on explicit v12 files; the downstream compatibility matrix (`test/compat-matrix-13-6-0.test.ts`) runs the SDK client on the revisions `/mcp` accepts (2025-11-25, 2025-06-18, 2025-03-26).
+
 ## [15.9.0-canary.1] - 2026-10-14
 
 **Development prerelease** (npm dist-tag `canary`, image `:15.9.0-canary.1` only — not for production; `latest` stays on 14.9.x and `next` on the 15.0 release candidate). Second build of the 15.9 line (v16 preparation): everything in 15.9.0-canary.0 plus the `config migrate --to v13` codemod and the draft 16.0 freeze list. 15.0.0 itself has not shipped — its gates A / B / C are still open ([v15 gates](docs/v15/gates.md)) — and the 16.0 list stays a proposal until 16.0.0-rc.1.

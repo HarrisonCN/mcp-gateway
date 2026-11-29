@@ -57,6 +57,24 @@ import {
 import { isServerInScope } from '../auth/scopes.js';
 import { matchesUriTemplate } from './catalog.js';
 import { clientCorrelationId, metaCorrelationId } from '../middleware/request-id.js';
+import {
+  MODERN_PROTOCOL_VERSION,
+  META_CLIENT_CAPABILITIES,
+  META_CLIENT_INFO,
+  MODERN_METHODS,
+  MODERN_REMOVED_METHODS,
+  MODERN_TTL_MS,
+  META_SUBSCRIPTION_ID,
+  ERR_HEADER_MISMATCH,
+  ERR_UNSUPPORTED_PROTOCOL_VERSION,
+  LEGACY_RESOURCE_NOT_FOUND,
+  MODERN_RESOURCE_NOT_FOUND,
+  declaredVersion,
+  decorateModernResult,
+  headerMismatch,
+  metaOf,
+} from './modern.js';
+export { MODERN_PROTOCOL_VERSION } from './modern.js';
 
 /** 15.2.0-canary.1: `params._meta.correlationId` of the message, else the X-Request-Id / X-Correlation-Id header. */
 const correlationOf = (req: Request, msg: JsonRpcMessage): string | undefined => metaCorrelationId(msg.params) ?? clientCorrelationId(req);
@@ -67,8 +85,9 @@ export type McpLogLevel = (typeof LOG_LEVELS)[number];
 const levelIndex = (l: unknown) => LOG_LEVELS.indexOf(l as McpLogLevel);
 
 /** Protocol versions the endpoint speaks, newest first. */
-/** Revisions accepted on `/mcp`, newest first (4.1: 2025-11-25 added, 2024-11-05 accepted). */
-export const DOWNSTREAM_PROTOCOL_VERSIONS: string[] = [...PROTOCOL_VERSIONS];
+/** Revisions accepted on `/mcp`, newest first (4.1: 2025-11-25 added; 16.0.0-alpha.1: 2024-11-05 no longer accepted downstream —
+ * upstream servers on it, incl. HTTP+SSE, stay supported through PROTOCOL_VERSIONS). */
+export const DOWNSTREAM_PROTOCOL_VERSIONS: string[] = PROTOCOL_VERSIONS.filter((v) => v !== '2024-11-05');
 export const LATEST_PROTOCOL_VERSION = DOWNSTREAM_PROTOCOL_VERSIONS[0]!;
 
 // JSON-RPC error codes
@@ -140,6 +159,26 @@ interface DownstreamSession {
   /** Requests the gateway sent to the client, awaiting its response (by JSON-RPC id). */
   pendingClient: Map<string, (msg: JsonRpcMessage) => void>;
   clientSeq: number;
+  /** 16.1.0-canary.0: a per-request session for one stateless MCP 2026-07-28 request (never stored, no Mcp-Session-Id). */
+  ephemeral?: true;
+}
+
+/** 16.1.0-canary.1: one `subscriptions/listen` stream (MCP 2026-07-28) — a stateless caller's change notifications. */
+interface Listener {
+  /** Key in `upstreamSubs` (shares the upstream resources/subscribe with sessions). */
+  key: string;
+  /** JSON-RPC id of the listen request = the subscription id on every message. */
+  id: JsonRpcId;
+  res: Response;
+  auth: ClientIdentity;
+  tools: boolean;
+  prompts: boolean;
+  resources: boolean;
+  /** `<serverId>\0<uri>` keys of the agreed resourceSubscriptions. */
+  subs: Set<string>;
+  toolsFingerprint?: string;
+  resourcesFingerprint?: string;
+  promptsFingerprint?: string;
 }
 
 /** Reference to the downstream caller handed to the proxy with each call (passthrough routing). */
@@ -277,6 +316,8 @@ function acceptsEventStream(req: Request): boolean {
 export class McpEndpoint {
   private cfg: McpEndpointConfig & typeof DEFAULT_MCP_CONFIG;
   private readonly sessions = new Map<string, DownstreamSession>();
+  /** 16.1.0-canary.1: open `subscriptions/listen` streams by key. */
+  private readonly listeners = new Map<string, Listener>();
   private sweepTimer?: NodeJS.Timeout;
   private keepaliveTimer?: NodeJS.Timeout;
   private notifyTimer?: NodeJS.Timeout;
@@ -394,6 +435,7 @@ export class McpEndpoint {
     this.deps.proxy.off('disconnected', this.onUpstreamDisconnected);
     this.deps.proxy.setClientRequestHandler(undefined);
     for (const s of [...this.sessions.values()]) this.endSession(s);
+    for (const l of [...this.listeners.values()]) this.endListener(l, true);
   }
 
   getSessions(): McpSessionSummary[] {
@@ -448,6 +490,17 @@ export class McpEndpoint {
     }
     const msgs = messages as JsonRpcMessage[];
 
+    // 16.1.0-canary.0: MCP 2026-07-28 — `server/discover` and requests that declare their version in `_meta` (or a
+    // modern MCP-Protocol-Version header) without a session are served statelessly; `initialize` keeps the handshake.
+    if (typeof req.headers['mcp-session-id'] !== 'string' && !msgs.some((m) => m.method === 'initialize')) {
+      const discover = msgs.length === 1 && msgs[0]!.method === 'server/discover' && msgs[0]!.id !== undefined && msgs[0]!.id !== null;
+      const modernHeader = req.headers['mcp-protocol-version'] === MODERN_PROTOCOL_VERSION;
+      if (discover || modernHeader || msgs.some((m) => declaredVersion(m.params) !== undefined)) {
+        await this.handleModern(req, res, msgs, batch);
+        return;
+      }
+    }
+
     // ── initialize: creates the session ──
     const init = msgs.find((m) => m.method === 'initialize');
     if (init) {
@@ -460,13 +513,6 @@ export class McpEndpoint {
         return;
       }
       this.initialize(req, res, init);
-      return;
-    }
-
-    // 13.6.0: a sessionless `server/discover` (the 2026-07-28 stateless-era probe) is answered "method not found",
-    // so modern SDK clients fall back to the initialize handshake instead of failing on a missing-session error.
-    if (msgs.length === 1 && msgs[0]!.method === 'server/discover' && msgs[0]!.id !== undefined && msgs[0]!.id !== null && typeof req.headers['mcp-session-id'] !== 'string') {
-      res.status(200).json(rpcError(msgs[0]!.id, { code: JSONRPC_METHOD_NOT_FOUND, message: `Method not found: server/discover (this gateway negotiates with initialize: ${this.allowedVersions().join(', ')})` }));
       return;
     }
 
@@ -527,6 +573,222 @@ export class McpEndpoint {
     res.status(200).json(batch ? replies : replies[0]);
   }
 
+  /** 16.1.0-canary.0: whether `/mcp` serves the stateless 2026-07-28 core (on unless `mcp.protocolVersions` leaves it out). */
+  private modernEnabled(): boolean {
+    const pinned = this.cfg.protocolVersions;
+    return !pinned?.length || pinned.includes(MODERN_PROTOCOL_VERSION);
+  }
+
+  /** Every revision this endpoint serves, newest first (the modern core, then the handshake revisions). */
+  supportedVersions(): string[] {
+    return this.modernEnabled() ? [MODERN_PROTOCOL_VERSION, ...this.allowedVersions()] : this.allowedVersions();
+  }
+
+  private serverInfo(): { name: string; version: string } {
+    return { name: 'mcp-gateway', version: VERSION };
+  }
+
+  /**
+   * 16.1.0-canary.0: one stateless MCP 2026-07-28 request. Header validation (-32020), version check (-32022), then the
+   * same request handlers as a session, with a per-request session built from the caller's identity and `_meta`.
+   */
+  private async handleModern(req: Request, res: Response, msgs: JsonRpcMessage[], batch: boolean): Promise<void> {
+    if (batch || msgs.length !== 1) {
+      res.status(400).json(rpcError(null, { code: JSONRPC_INVALID_REQUEST, message: `Invalid Request: MCP ${MODERN_PROTOCOL_VERSION} takes one JSON-RPC message per POST` }));
+      return;
+    }
+    const msg = msgs[0]!;
+    if (msg.method === undefined) {
+      res.status(400).json(rpcError(msg.id, { code: JSONRPC_INVALID_REQUEST, message: `Invalid Request: clients do not send responses in MCP ${MODERN_PROTOCOL_VERSION}` }));
+      return;
+    }
+    if (msg.id === undefined || msg.id === null) {
+      res.status(202).end(); // 2026-07-28 defines no client notifications over HTTP; accepted and ignored
+      return;
+    }
+    const id = msg.id;
+    const method = msg.method;
+    const supported = this.supportedVersions();
+    // A bare `server/discover` (a dual-era client's probe, no _meta / headers) is answered as is.
+    const bareDiscover = method === 'server/discover' && declaredVersion(msg.params) === undefined && req.headers['mcp-protocol-version'] === undefined;
+    if (bareDiscover && !this.modernEnabled()) {
+      // core off (mcp.protocolVersions without 2026-07-28): keep the 13.6 answer so dual-era clients use initialize
+      res.status(200).json(rpcError(id, { code: JSONRPC_METHOD_NOT_FOUND, message: `Method not found: server/discover (this gateway negotiates with initialize: ${this.allowedVersions().join(', ')})` }));
+      return;
+    }
+    if (!bareDiscover) {
+      const mismatch = headerMismatch(req.headers, method, msg.params);
+      if (mismatch) {
+        res.status(400).json(rpcError(id, { code: ERR_HEADER_MISMATCH, message: `Header mismatch: ${mismatch}` }));
+        return;
+      }
+      const requested = declaredVersion(msg.params)!;
+      // Handshake revisions need `initialize`; statelessly only the modern core is served.
+      const servable = method === 'server/discover' ? supported.includes(requested) : requested === MODERN_PROTOCOL_VERSION && this.modernEnabled();
+      if (!servable) {
+        res.status(400).json(rpcError(id, { code: ERR_UNSUPPORTED_PROTOCOL_VERSION, message: 'Unsupported protocol version', data: { supported, requested } }));
+        return;
+      }
+    }
+    if (method === 'server/discover') {
+      const result: Record<string, unknown> = {
+        supportedVersions: supported,
+        // 16.1.0-canary.1: change notifications through subscriptions/listen
+        capabilities: { tools: { listChanged: true }, resources: { listChanged: true, subscribe: true }, prompts: { listChanged: true }, completions: {} },
+        cacheScope: 'private',
+        ttlMs: MODERN_TTL_MS,
+      };
+      if (this.cfg.instructions) result.instructions = this.cfg.instructions;
+      res.status(200).json({ jsonrpc: '2.0', id, result: decorateModernResult(method, result, this.serverInfo()) });
+      return;
+    }
+    if (method === 'subscriptions/listen') {
+      await this.listen(req, res, msg);
+      return;
+    }
+    if (MODERN_REMOVED_METHODS.has(method) || !MODERN_METHODS.has(method)) {
+      res.status(404).json(rpcError(id, { code: JSONRPC_METHOD_NOT_FOUND, message: `Method not found: ${method} is not part of MCP ${MODERN_PROTOCOL_VERSION}` }));
+      return;
+    }
+    const meta = metaOf(msg.params) ?? {};
+    const info = meta[META_CLIENT_INFO];
+    const session: DownstreamSession = {
+      id: `stateless-${randomUUID()}`,
+      clientId: (req as AuthedRequest).clientId,
+      protocolVersion: MODERN_PROTOCOL_VERSION,
+      clientInfo: isObject(info) ? { name: typeof info.name === 'string' ? info.name : undefined, version: typeof info.version === 'string' ? info.version : undefined } : undefined,
+      createdAt: new Date(),
+      lastSeen: Date.now(),
+      streams: [],
+      inflight: new Map(),
+      eventSeq: 0,
+      eventLog: [],
+      auth: identityOf(req),
+      subscriptions: new Set(),
+      capabilities: isObject(meta[META_CLIENT_CAPABILITIES]) ? (meta[META_CLIENT_CAPABILITIES] as Record<string, unknown>) : {},
+      pendingClient: new Map(),
+      clientSeq: 0,
+      ephemeral: true,
+    };
+    const ctrl = new AbortController();
+    res.on('close', () => {
+      if (!res.writableFinished) ctrl.abort(); // 2026-07-28: closing the response stream is the cancellation signal
+    });
+    const stream = acceptsEventStream(req) ? this.replyStream(res, session) : undefined;
+    let reply = await this.handleRequest(session, req, res, msg, ctrl.signal, true, stream).catch((err: unknown): JsonRpcMessage => {
+      logger.error(`MCP ${method} failed: ${err instanceof Error ? err.message : String(err)}`);
+      return rpcError(id, { code: JSONRPC_INTERNAL_ERROR, message: 'Internal error' });
+    });
+    if (reply.error?.code === LEGACY_RESOURCE_NOT_FOUND) reply = { ...reply, error: { ...reply.error, code: MODERN_RESOURCE_NOT_FOUND } };
+    if (reply.result !== undefined) reply = { ...reply, result: decorateModernResult(method, reply.result, this.serverInfo()) };
+    if (stream?.started) {
+      if (!res.writableEnded) {
+        stream.send(reply);
+        res.end();
+      }
+      return;
+    }
+    if (res.headersSent || res.destroyed) return;
+    res.status(200).json(reply); // an upstream's own -32601 stays a 200: 404 means the gateway lacks the method
+  }
+
+  /**
+   * 16.1.0-canary.1: `subscriptions/listen` — a long-lived SSE response carrying the change notifications the caller
+   * opted in to, each tagged with `_meta["io.modelcontextprotocol/subscriptionId"]` (= the request id). The first
+   * message is `notifications/subscriptions/acknowledged` with the agreed filter; resource URIs the caller cannot reach
+   * (scope, routing) or whose server cannot subscribe are left out. Closing the stream ends the subscription.
+   */
+  private async listen(req: Request, res: Response, msg: JsonRpcMessage): Promise<void> {
+    const id = msg.id as JsonRpcId;
+    if (!acceptsEventStream(req)) {
+      res.status(400).json(rpcError(id, { code: JSONRPC_INVALID_REQUEST, message: 'subscriptions/listen answers with an SSE stream: accept text/event-stream' }));
+      return;
+    }
+    if (this.listeners.size >= this.cfg.maxSessions) {
+      res.status(503).json(rpcError(id, { code: JSONRPC_INTERNAL_ERROR, message: 'Too many subscriptions' }));
+      return;
+    }
+    const params = isObject(msg.params) ? msg.params : {};
+    const want = isObject(params.notifications) ? params.notifications : {};
+    const auth = identityOf(req);
+    const l: Listener = {
+      key: `listen-${randomUUID()}`,
+      id,
+      res,
+      auth,
+      tools: want.toolsListChanged === true,
+      prompts: want.promptsListChanged === true,
+      resources: want.resourcesListChanged === true,
+      subs: new Set(),
+    };
+    // Same routing and scope as resources/subscribe on a session.
+    const probe = { auth } as DownstreamSession;
+    const agreedUris: string[] = [];
+    const uris = Array.isArray(want.resourceSubscriptions) ? [...new Set(want.resourceSubscriptions.filter((u): u is string => typeof u === 'string' && u.length > 0))] : [];
+    for (const uri of uris.slice(0, 100)) {
+      const serverId = this.routeUri(probe, uri);
+      if (!serverId) continue;
+      const caps = this.deps.proxy.getSessionInfo(serverId)?.capabilities;
+      if (!isObject(caps?.resources) || caps.resources.subscribe !== true) continue;
+      const key = `${serverId}\u0000${uri}`;
+      let subs = this.upstreamSubs.get(key);
+      if (!subs || subs.size === 0) {
+        const r = await this.deps.proxy.request(serverId, 'resources/subscribe', { uri }, 10_000);
+        if (!r.success) continue;
+        subs = this.upstreamSubs.get(key) ?? new Set();
+        this.upstreamSubs.set(key, subs);
+      }
+      subs.add(l.key);
+      l.subs.add(key);
+      agreedUris.push(uri);
+    }
+    if (res.destroyed || this.closed) {
+      for (const key of l.subs) this.releaseListenerSub(l, key);
+      return;
+    }
+    if (l.tools) l.toolsFingerprint = this.fingerprint(this.toolIndex(auth));
+    if (l.resources) l.resourcesFingerprint = this.resourcesFingerprint(auth);
+    if (l.prompts) l.promptsFingerprint = this.promptsFingerprint(auth);
+    this.listeners.set(l.key, l);
+    res.status(200).set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.flushHeaders();
+    res.on('close', () => this.endListener(l, false));
+    const agreed: Record<string, unknown> = {};
+    if (l.tools) agreed.toolsListChanged = true;
+    if (l.prompts) agreed.promptsListChanged = true;
+    if (l.resources) agreed.resourcesListChanged = true;
+    if (agreedUris.length) agreed.resourceSubscriptions = agreedUris;
+    this.notifyListener(l, 'notifications/subscriptions/acknowledged', { notifications: agreed });
+  }
+
+  private notifyListener(l: Listener, method: string, params: Record<string, unknown> = {}): void {
+    if (l.res.writableEnded || l.res.destroyed) return;
+    const msg = { jsonrpc: '2.0', method, params: { ...params, _meta: { [META_SUBSCRIPTION_ID]: l.id } } };
+    l.res.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+  }
+
+  /** Ends a listener; `graceful` (the gateway's own decision) sends the completion response first. */
+  private endListener(l: Listener, graceful: boolean): void {
+    if (!this.listeners.delete(l.key)) return;
+    for (const key of [...l.subs]) this.releaseListenerSub(l, key);
+    if (l.res.writableEnded || l.res.destroyed) return;
+    if (graceful) l.res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: l.id, result: { resultType: 'complete', _meta: { [META_SUBSCRIPTION_ID]: l.id } } })}\n\n`);
+    l.res.end();
+  }
+
+  private releaseListenerSub(l: Listener, key: string): void {
+    l.subs.delete(key);
+    const subs = this.upstreamSubs.get(key);
+    if (!subs) return;
+    subs.delete(l.key);
+    if (subs.size === 0) this.dropUpstreamSub(key);
+  }
+
+  /** Open `subscriptions/listen` streams (for tests / monitoring). */
+  listenerCount(): number {
+    return this.listeners.size;
+  }
+
   private replyStream(res: Response, session: DownstreamSession): ReplyStream {
     const stream: ReplyStream = {
       started: false,
@@ -540,7 +802,7 @@ export class McpEndpoint {
             'Cache-Control': 'no-cache, no-transform',
             Connection: 'keep-alive',
             'X-Accel-Buffering': 'no',
-            'Mcp-Session-Id': session.id,
+            ...(session.ephemeral ? {} : { 'Mcp-Session-Id': session.id }),
           });
           res.flushHeaders();
         }
@@ -552,15 +814,23 @@ export class McpEndpoint {
 
   /** Revisions this endpoint accepts (`mcp.protocolVersions`, default all). */
   private allowedVersions(): string[] {
-    const pinned = this.cfg.protocolVersions?.filter((v) => (PROTOCOL_VERSIONS as readonly string[]).includes(v));
-    return pinned?.length ? pinned : DOWNSTREAM_PROTOCOL_VERSIONS;
+    const pinned = this.cfg.protocolVersions?.filter((v) => DOWNSTREAM_PROTOCOL_VERSIONS.includes(v));
+    if (pinned?.length) return pinned;
+    // 16.1.0-canary.0: a list that names only 2026-07-28 makes the endpoint modern-only (no handshake revision)
+    if (this.cfg.protocolVersions?.includes(MODERN_PROTOCOL_VERSION)) return [];
+    return DOWNSTREAM_PROTOCOL_VERSIONS;
   }
 
   private initialize(req: Request, res: Response, msg: JsonRpcMessage): void {
     const params = isObject(msg.params) ? msg.params : {};
     const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : undefined;
+    if (this.allowedVersions().length === 0) {
+      // modern-only endpoint: name the supported revision, legacy clients have no fall-forward (2026-07-28 versioning)
+      res.status(400).json(rpcError(msg.id, { code: ERR_UNSUPPORTED_PROTOCOL_VERSION, message: `Unsupported protocol version: this endpoint serves only MCP ${MODERN_PROTOCOL_VERSION} (no initialize handshake)`, data: { supported: this.supportedVersions(), requested } }));
+      return;
+    }
     const protocolVersion = negotiateVersion(requested, this.allowedVersions());
-    if (protocolVersion === '2024-11-05') deprecate(MCP_2024_11_05); // 15.9.0-canary.0: removed from /mcp in 16.0.0
+    if (requested === '2024-11-05') deprecate(MCP_2024_11_05); // 16.0.0-alpha.1: asked for, answered with a newer revision
 
     if (this.sessions.size >= this.cfg.maxSessions && !this.evictOne()) {
       res.status(503).json(rpcError(msg.id, { code: JSONRPC_INTERNAL_ERROR, message: 'Too many sessions' }));
@@ -1429,6 +1699,8 @@ export class McpEndpoint {
         if (s && isServerInScope(s.auth.scope, serverId)) {
           this.send(s, { jsonrpc: '2.0', method: 'notifications/resources/updated', params: { uri: params.uri } });
         }
+        const l = this.listeners.get(sid);
+        if (l && isServerInScope(l.auth.scope, serverId)) this.notifyListener(l, 'notifications/resources/updated', { uri: params.uri });
       }
       return;
     }
@@ -1459,6 +1731,35 @@ export class McpEndpoint {
   }
 
   private sendListChanged(): void {
+    for (const l of [...this.listeners.values()]) {
+      const current = this.deps.resolveClient?.(l.auth.clientId);
+      if (current && !current.known) {
+        this.endListener(l, true); // the key that opened it is gone
+        continue;
+      }
+      if (current) l.auth = { ...l.auth, scope: current.scope };
+      if (l.tools) {
+        const fp = this.fingerprint(this.toolIndex(l.auth));
+        if (fp !== l.toolsFingerprint) {
+          l.toolsFingerprint = fp;
+          this.notifyListener(l, 'notifications/tools/list_changed');
+        }
+      }
+      if (l.resources) {
+        const rfp = this.resourcesFingerprint(l.auth);
+        if (rfp !== l.resourcesFingerprint) {
+          l.resourcesFingerprint = rfp;
+          this.notifyListener(l, 'notifications/resources/list_changed');
+        }
+      }
+      if (l.prompts) {
+        const pfp = this.promptsFingerprint(l.auth);
+        if (pfp !== l.promptsFingerprint) {
+          l.promptsFingerprint = pfp;
+          this.notifyListener(l, 'notifications/prompts/list_changed');
+        }
+      }
+    }
     for (const s of [...this.sessions.values()]) {
       const current = this.deps.resolveClient?.(s.auth.clientId);
       if (current && !current.known) {
@@ -1511,6 +1812,7 @@ export class McpEndpoint {
 
   private keepalive(): void {
     for (const s of this.sessions.values()) for (const st of s.streams) st.write(': keepalive\n\n');
+    for (const l of this.listeners.values()) if (!l.res.writableEnded) l.res.write(': keepalive\n\n');
   }
 
   private sweep(now = Date.now()): void {

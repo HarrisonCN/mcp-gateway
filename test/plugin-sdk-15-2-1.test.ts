@@ -57,7 +57,7 @@ const cli = (args: string[], cwd: string) => {
 describe('reproducible signature check (15.2.0-canary.1)', { timeout: 60_000 }, () => {
   const k = trust.generateSigningKey();
   const keys = [{ id: 'acme', publicKey: k.publicKey }];
-  const src = 'export default { name: "r", apiVersion: 5 };\n';
+  const src = 'export default { name: "r", apiVersion: 6 };\n';
 
   it('S1 verifyReproducible: the signature verifies and every rebuild has the signed digest', () => {
     const sig = trust.signArtifact(src, k.privateKey, 'acme');
@@ -117,15 +117,39 @@ describe('compatibility matrix (15.2.0-canary.1)', () => {
   });
 
   it('C2 the running gateway is in the matrix and matches PLUGIN_API_VERSION / the loader', () => {
-    expect(compat.pluginApiSupport(VERSION)).toEqual({ min: 5, max: PLUGIN_API_VERSION });
     const row = compat.PLUGIN_COMPATIBILITY.find((r) => compat.inRange(VERSION, r));
+    const [maj, min] = VERSION.split('.').map(Number) as [number, number];
+    if (maj >= 17) {
+      // 17.0.0-alpha.1: plugin API v6 only; the loader implements v6 and refuses v5. 17.0.0-rc.1: the row is frozen
+      // (prerelease) — it was a proposal in the alphas
+      // 17.0.0 GA: shipped (no frozen flag) — the prerelease versions count as their release
+      expect(compat.pluginApiSupport(VERSION)).toEqual({ min: 6, max: PLUGIN_API_VERSION });
+      expect(PLUGIN_API_VERSION).toBe(6);
+      expect(row?.notes).toMatch(/plugin API v6 only/);
+      return;
+    }
+    if (maj === 16 && min >= 9) {
+      // 16.9.0-canary.0: v5 – v6 (v6 early, a proposal until 17.0.0-rc.1); the loader implements v6
+      expect(compat.pluginApiSupport(VERSION)).toEqual({ min: 5, max: PLUGIN_API_VERSION, proposal: true });
+      expect(row?.notes).toMatch(/v6/);
+      return;
+    }
+    if (maj >= 16) {
+      // 16.0.0-rc.1: the 16.0 row is frozen (prerelease) until a 16.0.0 GA exists (still plugin API v5; a 16.9 loader
+      // tested before its version bump already implements v6)
+      expect(compat.pluginApiSupport(VERSION)).toEqual({ min: 5, max: 5, frozen: true });
+      expect(PLUGIN_API_VERSION).toBeGreaterThanOrEqual(5);
+      expect(row?.notes).toMatch(/allowInline/);
+      return;
+    }
+    expect(compat.pluginApiSupport(VERSION)).toEqual({ min: 5, max: PLUGIN_API_VERSION });
     expect(row?.features).toEqual(expect.arrayContaining(['worker / process runtime (14.3)', 'plugin init / doctor (15.2)', '/testing export (15.2)']));
   });
 
   it('C3 docs/guides/plugin-compatibility.md carries the generated matrix (no drift)', () => {
     const doc = readFileSync(join(ROOT, 'docs', 'guides', 'plugin-compatibility.md'), 'utf8');
     expect(doc).toContain(compat.compatibilityMarkdown());
-    expect(doc).toMatch(/plugin API v6.*17\.0.*proposal/is);
+    expect(doc).toMatch(/plugin API v6.*17\.0.*shipped/is); // 17.0.0 (rc.1: frozen (prerelease); before: proposal)
   });
 });
 
@@ -146,7 +170,7 @@ describe('@winstonsayno/mcp-gateway/testing (15.2.0-canary.1)', { timeout: 60_00
     expect(c.state).toBeInstanceOf(Map);
     expect(testing.toolResponse({ ok: 1 })).toMatchObject({ success: true, result: { ok: 1 } });
     const d = tmp();
-    writeFileSync(join(d, 'deny.mjs'), `export default { name: 'deny', apiVersion: 5, onToolCall: (c) => c.name === 'rm' ? { action: 'deny', reason: 'no rm' } : { action: 'continue' } };`);
+    writeFileSync(join(d, 'deny.mjs'), `export default { name: 'deny', apiVersion: 6, onToolCall: (c) => c.name === 'rm' ? { action: 'deny', reason: 'no rm' } : { action: 'continue' } };`);
     const key = testing.createTestSigningKey('t1');
     const sig = testing.signPluginFile(join(d, 'deny.mjs'), key);
     expect(existsSync(join(d, 'deny.mjs.sig'))).toBe(true);
@@ -160,7 +184,7 @@ describe('@winstonsayno/mcp-gateway/testing (15.2.0-canary.1)', { timeout: 60_00
 
   it('T3 the harness reports a failing hook as refused (failure: closed) and exposes host status', async () => {
     const d = tmp();
-    writeFileSync(join(d, 'boom.mjs'), `export default { name: 'boom', apiVersion: 5, onToolCall: () => { throw new Error('kaput'); } };`);
+    writeFileSync(join(d, 'boom.mjs'), `export default { name: 'boom', apiVersion: 6, onToolCall: () => { throw new Error('kaput'); } };`);
     const h = await testing.startPluginHarness({ module: './boom.mjs', runtime: 'worker', failure: 'closed' }, { baseDir: d });
     harnesses.push(h);
     const r = await h.callTool('x');
@@ -177,7 +201,7 @@ describe('harness outside a test runner (15.2.0-canary.1)', { timeout: 60_000 },
     const out = join(ROOT, 'node_modules', '.mgw-test', `testing-${process.pid}.mjs`);
     const { buildSync } = await import('esbuild');
     buildSync({ entryPoints: [join(ROOT, 'src', 'testing', 'index.ts')], bundle: true, platform: 'node', format: 'esm', packages: 'external', outfile: out, logLevel: 'error' });
-    writeFileSync(join(d, 'p.mjs'), `let n = 0; export default { name: 'p', apiVersion: 5, onToolCall: () => (++n > 1 ? { action: 'deny', reason: 'second' } : { action: 'continue' }) };`);
+    writeFileSync(join(d, 'p.mjs'), `let n = 0; export default { name: 'p', apiVersion: 6, onToolCall: () => (++n > 1 ? { action: 'deny', reason: 'second' } : { action: 'continue' }) };`);
     writeFileSync(join(d, 'run.mjs'), `import { startPluginHarness } from ${JSON.stringify(pathToFileURL(out).href)};
 const h = await startPluginHarness({ module: './p.mjs', runtime: 'worker' }, { baseDir: ${JSON.stringify(d)} });
 const a = await h.callTool('x');
