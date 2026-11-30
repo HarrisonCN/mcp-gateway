@@ -7,7 +7,7 @@ How releases are tagged and how long each line is maintained. The supported-vers
 
 | Line | Role | npm dist-tag | Image tags | Branch | Fixes |
 |---|---|---|---|---|---|
-| 17.x | current | `latest`, `next` | `latest`, `17`, `17.0`, `<version>` | `main` | new features, bug and security fixes. 17.0.0 was released by owner decision; external security review and dedicated-hardware soak not yet performed |
+| 17.x | current | `latest`, `next` | `latest`, `17`, `17.1`, `<version>` | `main` | new features, bug and security fixes. 17.0.0 was released by owner decision; external security review and dedicated-hardware soak not yet performed |
 | 14.9.x | maintained (last stable before 17.0) | `v14-lts` | `14`, `14.9`, `<version>` | `maint/14.9.x` | security and critical bug fixes for existing users |
 | 15.0 / 16.0 prereleases | superseded, never stable | — (last: `15.0.0-rc.4`, `16.0.0-rc.1`) | `<version>` only | `release/15.0.x` | none — their changes are in 17.0.0 |
 | prereleases after 17.0 | pre-release, not for production | `canary` | `<version>` only | `main` | new features before the next minor or major |
