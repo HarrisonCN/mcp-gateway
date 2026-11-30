@@ -90,6 +90,9 @@ jobs:
             type=semver,pattern={{major}},value=${{ github.event.release.tag_name || inputs.tag }},enable=${{ github.event.release.prerelease != true }}
 
       - id: build
+        # 17.1.0: public.ecr.aws (the Dockerfile's node image) answers 429 "Data limit exceeded" under load; build-hub
+        # then builds from the same official image on Docker Hub. Later steps use whichever digest was pushed.
+        continue-on-error: true
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -102,15 +105,30 @@ jobs:
           provenance: true
           sbom: true
 
+      - id: build-hub
+        if: steps.build.outcome == 'failure'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: true
+          sbom: true
+          build-args: NODE_IMAGE=docker.io/library/node:24-alpine
+
       - uses: sigstore/cosign-installer@v4.1.3
       - name: Sign the image (cosign keyless, by digest)
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest || steps.build-hub.outputs.digest }}
           IMAGE: ghcr.io/${{ github.repository_owner }}/mcp-gateway
         run: cosign sign --yes "${IMAGE,,}@${DIGEST}"
       - name: Verify the signature
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest || steps.build-hub.outputs.digest }}
           IMAGE: ghcr.io/${{ github.repository_owner }}/mcp-gateway
         run: |
           cosign verify "${IMAGE,,}@${DIGEST}" \
@@ -122,7 +140,7 @@ jobs:
         id: ref
         env:
           IMAGE: ghcr.io/${{ github.repository_owner }}/mcp-gateway
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest || steps.build-hub.outputs.digest }}
         run: echo "image=${IMAGE,,}@${DIGEST}" >> "$GITHUB_OUTPUT"
       - name: Trivy scan of the published image (report to code scanning)
         uses: aquasecurity/trivy-action@v0.36.0

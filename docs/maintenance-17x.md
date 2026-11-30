@@ -95,8 +95,9 @@
   Redis AUTH / SELECT 时序用例失败，更新分支后的运行通过。
 - 开发依赖中的 hono 4.13.13 与 @hono/node-server 2.1.3（经 MCP SDK 引入，7 项中危公告）升级到 4.13.23 / 2.1.11，
   `npm audit` 为 0。锁文件用 npm 11 生成，与 CI 和 Dependabot 一致，避免 `libc` 字段抖动。
-- 风险：CI 的 Redis 服务容器和镜像构建都从 `public.ecr.aws` 匿名拉取。2026-11-29 多个 job 因 `Data limit exceeded`
-  失败（#253 重跑一次后仍失败，与 PR 改动无关）。后续可为拉取配置认证或备用镜像源。
+- 风险：CI 的 Redis 服务容器和镜像构建都从 `public.ecr.aws` 匿名拉取。2026-11-29 / 30 多个 job 因 `Data limit exceeded`
+  失败（#253、#269、#272、#274、#275）。已改为：Node 24 job 的 Redis 由 apt 安装（同其他 Redis job），Supply chain 与
+  发布 `docker.yml` 的镜像构建在 ECR 失败时改用 Docker Hub 上同名官方 node 镜像（`NODE_IMAGE` 构建参数）。
 - 本地（Node 22）`test/plugin-runtime-14-3-0.test.ts` 的 R3 内存上限用例在合并前后的 main 上都失败，CI（Node 24）通过；
   与本轮依赖变更无关。
 - 17.0.6（A2A 任务容量、大小与速率限制，任务查询限定创建方）与 17.0.7（生产部署示例加固）已发布；本轮依赖更新均在
