@@ -35,7 +35,7 @@ POLICY_ERROR_CODES.add(ERR_RESIDENCY);
 POLICY_ERROR_CODES.add(ERR_PII_BLOCKED);
 export { ERR_PLUGIN_REJECTED };
 import { logger } from '../utils/logger.js';
-import { ERR_NOT_CONNECTED, markTransportFailure, transportFailureOf } from '../proxy/index.js';
+import { ERR_CANCELLED, ERR_NOT_CONNECTED, ERR_TIMEOUT, markTransportFailure, transportFailureOf } from '../proxy/index.js';
 import type { FailureKind, LoadBalancer } from './balancer.js';
 import type { RouteDecision, SmartRouter } from './routing.js';
 import type { SecretManager } from '../secrets/index.js';
@@ -1031,15 +1031,25 @@ export class ToolInvoker {
     const t0 = Date.now();
     const first = await this.send(ctx, target);
     const tf = transportFailureOf(first);
-    if (!tf?.unsent || tf.kind !== 'not-connected' || ctx.signal?.aborted || !this.deps.proxy.waitReconnected) return first;
-    const budget = Math.min(RESEND_WAIT_MS, Math.max(0, (ctx.timeoutMs ?? this.deps.serverConfig?.(target)?.timeout ?? 30_000) - (Date.now() - t0)));
-    // a session opened after the failed attempt started (never the expired one it was refused on)
-    if (!(await this.deps.proxy.waitReconnected(target, t0 - 1, budget)) || ctx.signal?.aborted) return first;
+    if (!tf?.unsent || tf.kind !== 'not-connected' || !this.deps.proxy.waitReconnected) return first;
+    const timeout = ctx.timeoutMs ?? this.deps.serverConfig?.(target)?.timeout ?? 30_000;
+    const deadline = t0 + timeout;
+    const waitMs = Math.min(RESEND_WAIT_MS, deadline - Date.now());
+    const connected = waitMs > 0 && (await this.deps.proxy.waitReconnected(target, t0 - 1, waitMs, ctx.signal));
+    const durationMs = Date.now() - t0;
+    if (ctx.signal?.aborted) {
+      return { success: false, durationMs, error: { code: ERR_CANCELLED, message: 'Request cancelled' } };
+    }
+    const remaining = timeout - durationMs;
+    if (remaining <= 0) {
+      return markTransportFailure({ success: false, durationMs, error: { code: ERR_TIMEOUT, message: `Request timed out after ${timeout}ms` } }, 'timeout');
+    }
+    if (!connected) return { ...first, durationMs };
     this.resends++;
     this.deps.telemetry?.resends.inc();
     span.setAttribute('mcp.upstream.resent', true);
     logger.info(`${ctx.name} → ${target}: request never reached the server (${first.error?.message}); resent after reconnect`);
-    const second = await this.send(ctx, target);
+    const second = await this.send({ ...ctx, timeoutMs: remaining }, target);
     return { ...second, durationMs: Date.now() - t0 };
   }
 
