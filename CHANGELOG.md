@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- After an upstream rejects a request because its HTTP session expired, the original timeout now covers
+  the first attempt, waiting for reconnection and the single resend. Cancelling while waiting releases
+  the reconnect listener immediately and returns the usual cancellation error.
+
 ## [17.1.0] - 2026-11-30
 
 Minor release for the 17.x line: tool description scanning, plus the 2026-11-29 dependency maintenance. Compatible with 17.0: Node.js ≥ 24, config schema v13, plugin API v6; the new policy key is optional and off by default.

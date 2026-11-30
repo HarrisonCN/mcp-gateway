@@ -759,31 +759,31 @@ export class McpProxy extends EventEmitter {
   /**
    * 13.3.0: resolves true once `serverId` has a usable session opened AFTER `since` (epoch ms) — i.e. not the session
    * a failed request was sent on — false after `ms`. Used to resend a call the server refused unprocessed (session
-   * expired) once the supervisor has re-initialized.
+   * expired) once the supervisor has re-initialized. An aborted wait resolves false.
    */
-  waitReconnected(serverId: string, since: number, ms: number): Promise<boolean> {
+  waitReconnected(serverId: string, since: number, ms: number, signal?: AbortSignal): Promise<boolean> {
     const fresh = () => {
       const s = this.sessions.get(serverId);
       return !!s && !s.closed && !!s.connectedAt && s.connectedAt.getTime() > since;
     };
+    if (signal?.aborted) return Promise.resolve(false);
     if (fresh()) return Promise.resolve(true);
     if (ms <= 0) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
-      const onConnected = (id: string) => {
-        if (id !== serverId || !fresh()) return;
-        cleanup();
-        resolve(true);
-      };
-      const timer = setTimeout(() => {
-        cleanup();
-        resolve(fresh());
-      }, ms);
-      timer.unref();
-      const cleanup = () => {
+      const finish = (connected: boolean) => {
         clearTimeout(timer);
         this.off('connected', onConnected);
+        signal?.removeEventListener('abort', onAbort);
+        resolve(connected);
       };
+      const onAbort = () => finish(false);
+      const onConnected = (id: string) => {
+        if (id === serverId && fresh()) finish(true);
+      };
+      const timer = setTimeout(() => finish(fresh()), ms);
+      timer.unref();
       this.on('connected', onConnected);
+      signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
 
