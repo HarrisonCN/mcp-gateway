@@ -23,13 +23,9 @@ jobs:
         # 16.0.0-rc.1: engines.node >= 24 on the 16.x line — the gateway runs on Node 24 only (maint/14.9.x and
         # release/15.0.x keep their own Node 22 + 24 matrix)
         node: [24]
-    services:
-      redis:
-        # Mirror of Docker Hub's official image (same tag): unauthenticated Docker Hub pulls hit 429 rate limits
-        image: public.ecr.aws/docker/library/redis:7-alpine
-        ports: ['6379:6379']
-        options: >-
-          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    # 17.1.0: Redis comes from the runner's apt (as in the Redis jobs below), not a service container: public.ecr.aws
+    # answers anonymous pulls with 429 "Data limit exceeded" under load and Docker Hub rate-limits them, and a service
+    # container cannot fall back to another registry.
     env:
       # Enables the real-Redis tests in test/state.test.ts
       REDIS_URL: redis://127.0.0.1:6379
@@ -40,6 +36,14 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+      - name: redis-server on 6379 (real-Redis tests)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q redis-server
+          sudo systemctl stop redis-server || true
+          redis-server --daemonize yes --port 6379 --save '' --appendonly no
+          for i in $(seq 1 20); do redis-cli -p 6379 ping 2>/dev/null | grep -q PONG && break; sleep 0.5; done
+          redis-cli -p 6379 ping
       - name: Dependency audit (blocking on high / critical)
         run: npm audit --audit-level=high
       - name: Typecheck
@@ -135,6 +139,10 @@ jobs:
         with:
           driver-opts: image=moby/buildkit:buildx-stable-1
       - name: Build the container image (linux/amd64, not pushed)
+        id: build-ecr
+        # 17.1.0: the Dockerfile's node image comes from public.ecr.aws, which answers 429 "Data limit exceeded" under
+        # load; the next step builds from the same official image on Docker Hub instead.
+        continue-on-error: true
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -143,6 +151,17 @@ jobs:
           push: false
           tags: mcp-gateway:ci
           cache-from: type=gha
+      - name: Build the container image from Docker Hub's node image (fallback)
+        if: steps.build-ecr.outcome == 'failure'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: mcp-gateway:ci
+          cache-from: type=gha
+          build-args: NODE_IMAGE=docker.io/library/node:24-alpine
       - name: Trivy — container image (blocking on fixable critical)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
