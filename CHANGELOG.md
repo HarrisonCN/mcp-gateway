@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [17.1.0] - 2026-11-30
+
+Minor release for the 17.x line: tool description scanning, plus the 2026-11-29 dependency maintenance. Compatible with 17.0: Node.js ≥ 24, config schema v13, plugin API v6; the new policy key is optional and off by default.
+
 ### Added
 - `policy.toolDescriptions` (opt-in): scans every tool list an upstream sends, before the tools are registered, for
   prompt injection in tool titles, descriptions and schema descriptions (tool poisoning), using the
@@ -17,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the tool was first listed (a rug pull, e.g. through `notifications/tools/list_changed`) is flagged (default) or
   hidden while it differs. `GET /api/v1/admin/ops/tool-descriptions` reports findings, changes and hidden tools; a hot
   reload re-applies the policy to the lists already received. See docs/guides/tool-descriptions.md.
+
+### Changed
+- Dependencies: ws 8.23.0 and express-rate-limit 8.7.5 (runtime, lockfile), the dev toolchain (MCP SDK 1.32.2, vitest 4.1.12,
+  hono 4.13.23 / @hono/node-server 2.1.11 — seven moderate advisories), GitHub Actions (upload-artifact v7,
+  cosign-installer 4.1.3) and the Kotlin client (gradle-wrapper 8.14.6, okhttp / mockwebserver 4.12.1). `npm audit`
+  reports 0 vulnerabilities.
+
 
 ## [17.0.7] - 2026-11-08
 
