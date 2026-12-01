@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Minimal line-delimited JSON-RPC MCP server used by the tests.
 // Behaviour knobs via env: FAIL_INIT=1, FAIL_INIT_IF_EXISTS=<path>, TOOL_PAGES=n, SLOW_MS=n, INIT_DELAY_MS=n,
-// FEATURES=1 (resources with subscribe, prompts, logging, completions, progress; see below)
+// EXIT_ON_METHOD=<method> (drop the connection during a request), FEATURES=1 (resources with subscribe, prompts, logging, completions, progress; see below)
 import { createInterface } from 'readline';
 import { existsSync, readFileSync } from 'fs';
 
@@ -55,6 +55,7 @@ function handleFeature(msg) {
 createInterface({ input: process.stdin }).on('line', (line) => {
   const msg = JSON.parse(line);
   if (msg.id === undefined) return; // notification
+  if (msg.method && msg.method === process.env.EXIT_ON_METHOD) process.exit(3);
   switch (msg.method) {
     case 'initialize':
       const failFile = process.env.FAIL_INIT_IF_EXISTS;

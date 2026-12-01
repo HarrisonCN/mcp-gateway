@@ -147,6 +147,10 @@ export class ServerSupervisor {
       state: { state: 'idle', attempt: 0, reconnects: prev?.state.reconnects ?? 0 },
     };
     this.entries.set(config.id, entry);
+    if (!this.proxy.isConnected(config.id)) {
+      this.handleDisconnect(config.id, new Error('Upstream session disconnected before adoption'));
+      return;
+    }
     this.registry.setTools(config.id, prepared.tools);
     this.registry.setCatalog(config.id, prepared.catalog);
     this.registry.updateHealth(config.id, 'online', undefined, undefined, { connectedSince: new Date(), reconnect: { ...entry.state } });
@@ -198,6 +202,8 @@ export class ServerSupervisor {
       // replace a session a hot reload installed meanwhile.
       const tools = await this.proxy.connect(resolved, { key: serverKey(config), guard: () => this.current(entry, gen) });
       if (!this.current(entry, gen)) return false; // superseded by reload/removal
+      // A loss just after the handshake already scheduled the retry. Keep its health and backoff.
+      if (!this.proxy.isConnected(config.id)) return false;
       entry.state = {
         state: 'idle',
         attempt: 0,

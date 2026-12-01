@@ -334,7 +334,7 @@ export class McpProxy extends EventEmitter {
       this.sessions.set(config.id, session);
       try {
         const tools = await this._handshake(session);
-        session.connectedAt = new Date();
+        this._markConnected(session);
         this.emit('connected', config.id);
         return tools;
       } catch (err) {
@@ -381,7 +381,7 @@ export class McpProxy extends EventEmitter {
     try {
       await this._open(session);
       const tools = await this._handshake(session);
-      session.connectedAt = new Date();
+      this._markConnected(session);
       return { serverId: config.id, key: session.key, tools, catalog: session.catalog, session };
     } catch (err) {
       session.closed = true;
@@ -398,7 +398,7 @@ export class McpProxy extends EventEmitter {
   async install(prepared: PreparedSession): Promise<RetiredSession | undefined> {
     const next = prepared.session as Session;
     return this.getSpawnLock(prepared.serverId).runExclusive(async () => {
-      if (next.closed) throw new Error(`Prepared session for "${prepared.serverId}" was lost before commit`);
+      if (next.closed || next.channel.closeReason) throw new Error(`Prepared session for "${prepared.serverId}" was lost before commit`);
       const old = this.sessions.get(prepared.serverId);
       this.sessions.set(prepared.serverId, next);
       this.emit('connected', prepared.serverId);
@@ -484,6 +484,13 @@ export class McpProxy extends EventEmitter {
     if (configKey === undefined || cur?.key === configKey) return cur;
     for (const s of this.retired.get(serverId) ?? []) if (s.key === configKey && !s.closed) return s;
     return undefined;
+  }
+
+  private _markConnected(session: Session): void {
+    // Discovery may return partial lists for unsupported methods. Only a live session can publish them.
+    if (session.channel.closeReason) throw session.channel.closeReason;
+    if (session.closed) throw new Error(`Server "${session.config.id}" disconnected during handshake`);
+    session.connectedAt = new Date();
   }
 
   private async _handshake(session: Session): Promise<ToolInfo[]> {
@@ -734,7 +741,7 @@ export class McpProxy extends EventEmitter {
   /** True once the MCP handshake has completed (not while it is still in progress). */
   isConnected(serverId: string): boolean {
     const s = this.sessions.get(serverId);
-    return !!s && !s.closed && !!s.connectedAt;
+    return !!s && !s.closed && !s.channel.closeReason && !!s.connectedAt;
   }
 
   /** Negotiated session details (for /servers). */
@@ -764,7 +771,7 @@ export class McpProxy extends EventEmitter {
   waitReconnected(serverId: string, since: number, ms: number, signal?: AbortSignal): Promise<boolean> {
     const fresh = () => {
       const s = this.sessions.get(serverId);
-      return !!s && !s.closed && !!s.connectedAt && s.connectedAt.getTime() > since;
+      return !!s && !s.closed && !s.channel.closeReason && !!s.connectedAt && s.connectedAt.getTime() > since;
     };
     if (signal?.aborted) return Promise.resolve(false);
     if (fresh()) return Promise.resolve(true);
@@ -812,11 +819,10 @@ export class McpProxy extends EventEmitter {
       if (set?.delete(session) && set.size === 0) this.retired.delete(session.config.id);
       return;
     }
-    // Only drop the session if it is still the current one for this id.
-    if (this.sessions.get(session.config.id) === session) {
+    // connect() owns cleanup while handshaking. Only a published session triggers a reconnect event.
+    if (session.connectedAt && this.sessions.get(session.config.id) === session) {
       this.sessions.delete(session.config.id);
-      // A loss during the handshake surfaces as a connect() failure instead.
-      if (session.connectedAt) this.emit('disconnected', session.config.id, err);
+      this.emit('disconnected', session.config.id, err);
     }
   }
 
