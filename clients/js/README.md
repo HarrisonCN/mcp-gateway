@@ -80,6 +80,9 @@ Errors: non-2xx responses throw `GatewayError` with `status`, the parsed `body` 
 
 ## Development
 
+Use Node 20.19+, 22.12+ or 24 LTS to run the test suite. The published client uses the built-in
+`fetch` API and supports Node 18 and later.
+
 ```bash
 cd clients/js
 npm ci
