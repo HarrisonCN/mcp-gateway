@@ -6,7 +6,7 @@ import { ERR_CANCELLED, ERR_NOT_CONNECTED, ERR_TIMEOUT, markTransportFailure, Mc
 
 const disconnected = (unsent: boolean) => markTransportFailure({
   success: false, durationMs: 0, error: { code: ERR_NOT_CONNECTED, message: 'Session lost' },
-}, 'not-connected', unsent);
+}, 'not-connected', unsent ? 'session-expired' : 'unknown');
 
 function setup(timeout = 1000) {
   const proxy = new McpProxy();

@@ -125,7 +125,7 @@ describe('ToolInvoker failover', () => {
     return { run, calls };
   }
   const ok = () => ({ success: true, durationMs: 1, result: 'ok' });
-  const down = () => markTransportFailure({ success: false, durationMs: 0, error: { code: -32000, message: 'down' } }, 'not-connected');
+  const down = () => markTransportFailure({ success: false, durationMs: 0, error: { code: -32000, message: 'down' } }, 'not-connected', 'not-sent');
   const slow = () => markTransportFailure({ success: false, durationMs: 9, error: { code: -32001, message: 'timeout' } }, 'timeout');
 
   it('retries the next member on not-connected, not on timeouts by default', async () => {

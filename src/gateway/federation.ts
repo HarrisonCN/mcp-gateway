@@ -144,7 +144,7 @@ export class Federation {
     return f(url, {
       method,
       headers: { [FEDERATION_HEADER]: signFederation(this.gatewayId, this.secret(), method, path, body, this.now()), ...(body ? { 'content-type': 'application/json' } : {}) },
-      ...(body ? { body } : {}),
+      ...(method === 'POST' ? { body, redirect: 'error' as const } : {}),
       signal: AbortSignal.timeout(timeoutMs),
     });
   }
@@ -219,17 +219,28 @@ export class Federation {
     const t0 = this.now();
     const body = JSON.stringify({ server: req.server, tool: req.tool, arguments: req.arguments, origin: { clientId: req.clientId, tenant: req.tenant } });
     peer.forwarded++;
+    let response: Response | undefined;
     try {
-      const r = await this.signedFetch(peer, 'POST', '/api/v1/federation/call', body, timeoutMs);
-      const out = (await r.json().catch(() => ({}))) as { result?: unknown; error?: { code?: number; message?: string } | string; message?: string; code?: number };
+      response = await this.signedFetch(peer, 'POST', '/api/v1/federation/call', body, timeoutMs);
+      const out = await response.json().catch(() => undefined) as {
+        result?: unknown; error?: { code?: number; message?: string } | string; message?: string; code?: number;
+      } | undefined;
       const durationMs = Math.max(0, this.now() - t0);
-      if (r.ok) return { success: true, result: out.result, durationMs, peer: peer.id };
-      const err = typeof out.error === 'object' && out.error ? out.error : { code: out.code, message: out.message ?? (typeof out.error === 'string' ? out.error : `HTTP ${r.status}`) };
+      if (response.ok) {
+        if (!out || !Object.hasOwn(out, 'result')) throw new Error('incomplete tool response');
+        return { success: true, result: out.result, durationMs, peer: peer.id };
+      }
+      const err = typeof out?.error === 'object' && out.error ? out.error : {
+        code: out?.code, message: out?.message ?? (typeof out?.error === 'string' ? out.error : `HTTP ${response.status}`),
+      };
       return { success: false, error: { code: err.code ?? -32603, message: `[${peer.id}] ${err.message}` }, durationMs, peer: peer.id };
     } catch (err) {
       peer.healthy = false;
       peer.lastError = err instanceof Error ? err.message : String(err);
-      return markTransportFailure({ success: false, error: { code: ERR_NOT_CONNECTED, message: `[${peer.id}] unreachable: ${peer.lastError}` }, durationMs: Math.max(0, this.now() - t0), peer: peer.id }, 'not-connected');
+      // A refused connection or a DNS failure precedes the POST. A lost reply leaves delivery unknown.
+      const cause = err instanceof Error ? err.cause as NodeJS.ErrnoException | undefined : undefined;
+      const beforeConnect = !response && (cause?.syscall === 'connect' || cause?.syscall === 'getaddrinfo');
+      return markTransportFailure({ success: false, error: { code: ERR_NOT_CONNECTED, message: `[${peer.id}] unreachable: ${peer.lastError}` }, durationMs: Math.max(0, this.now() - t0), peer: peer.id }, 'not-connected', beforeConnect ? 'not-sent' : 'unknown');
     }
   }
 

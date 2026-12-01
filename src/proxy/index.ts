@@ -74,19 +74,20 @@ export const ERR_CANCELLED = -32800;
  * the next replica and ejected healthy members.
  */
 export type TransportFailure = 'not-connected' | 'timeout';
-const TRANSPORT_FAILURES = new WeakMap<object, { kind: TransportFailure; unsent: boolean }>();
+type RequestDelivery = 'not-sent' | 'session-expired' | 'unknown';
+interface FailureDetails {
+  kind: TransportFailure;
+  delivery: RequestDelivery;
+}
+const TRANSPORT_FAILURES = new WeakMap<object, FailureDetails>();
 
-/**
- * Mark a gateway-produced failure. `unsent`: this very request was refused by the server before processing (its
- * session had expired) — the only case the invoker resends it after the reconnect.
- */
-export function markTransportFailure<T extends ProxyResponse>(r: T, kind: TransportFailure, unsent = false): T {
-  if (r.error) TRANSPORT_FAILURES.set(r.error, { kind, unsent });
+/** Only a pre-dispatch failure or an explicit session rejection proves the tool was not executed. */
+export function markTransportFailure<T extends ProxyResponse>(r: T, kind: TransportFailure, delivery: RequestDelivery = 'unknown'): T {
+  if (r.error) TRANSPORT_FAILURES.set(r.error, { kind, delivery });
   return r;
 }
 
-/** The transport failure behind a response, or undefined (success, or the upstream's own error). */
-export function transportFailureOf(r: ProxyResponse | undefined): { kind: TransportFailure; unsent: boolean } | undefined {
+export function transportFailureOf(r: ProxyResponse | undefined): FailureDetails | undefined {
   return r?.error ? TRANSPORT_FAILURES.get(r.error) : undefined;
 }
 
@@ -703,7 +704,7 @@ export class McpProxy extends EventEmitter {
         success: false,
         error: { code: ERR_NOT_CONNECTED, message: `Server "${serverId}" was reconfigured while this call was in flight; retry`, data: { reason: 'generation-retired' } },
         durationMs: 0,
-      }, 'not-connected');
+      }, 'not-connected', 'not-sent');
     }
     // Requests are only forwarded once the handshake (initialize → initialized) is done.
     if (!session || session.closed || !session.connectedAt) {
@@ -711,7 +712,7 @@ export class McpProxy extends EventEmitter {
         success: false,
         error: { code: ERR_NOT_CONNECTED, message: `Server "${serverId}" is not connected` },
         durationMs: 0,
-      }, 'not-connected');
+      }, 'not-connected', 'not-sent');
     }
     return this._sendRequest(
       session,
@@ -980,8 +981,8 @@ export class McpProxy extends EventEmitter {
     const deadline = startTime + timeout;
     const timedOut = (): ProxyResponse =>
       markTransportFailure({ success: false, error: { code: ERR_TIMEOUT, message: `Request timed out after ${timeout}ms` }, durationMs: Date.now() - startTime }, 'timeout');
-    const notConnected = (message: string, unsent = false): ProxyResponse =>
-      markTransportFailure({ success: false, error: { code: ERR_NOT_CONNECTED, message }, durationMs: Date.now() - startTime }, 'not-connected', unsent);
+    const notConnected = (message: string, delivery: RequestDelivery = 'unknown'): ProxyResponse =>
+      markTransportFailure({ success: false, error: { code: ERR_NOT_CONNECTED, message }, durationMs: Date.now() - startTime }, 'not-connected', delivery);
 
     const cancelled = (): ProxyResponse => ({
       success: false,
@@ -989,7 +990,7 @@ export class McpProxy extends EventEmitter {
       durationMs: Date.now() - startTime,
     });
 
-    if (session.closed) return notConnected(`No session for server "${serverId}"`);
+    if (session.closed || session.channel.closeReason) return notConnected(`No session for server "${serverId}"`, 'not-sent');
     if (signal?.aborted) return cancelled();
 
     // Enforce maxConcurrency; the timeout covers time spent queued.
@@ -1006,7 +1007,7 @@ export class McpProxy extends EventEmitter {
     }
 
     try {
-      if (session.closed) return notConnected(`Server "${serverId}" disconnected`);
+      if (session.closed || session.channel.closeReason) return notConnected(`Server "${serverId}" disconnected`, 'not-sent');
 
       if (signal?.aborted) return cancelled();
       // A slot can be granted after the deadline but before the queue timer fires.
@@ -1081,7 +1082,7 @@ export class McpProxy extends EventEmitter {
           clearTimeout(timer);
           session.pendingRequests.delete(id);
           const message = err instanceof Error ? err.message : String(err);
-          settle(notConnected(`Request to "${serverId}" failed: ${message}`, isUnsent(err)));
+          settle(notConnected(`Request to "${serverId}" failed: ${message}`, isUnsent(err) ? 'session-expired' : 'unknown'));
         });
       });
     } finally {

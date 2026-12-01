@@ -895,7 +895,7 @@ export class ToolInvoker {
     }
     // 13.1.1: a server connected by a hot reload that has not committed is not routable yet.
     if (this.deps.staged?.(target) || this.deps.staged?.(ctx.serverId)) {
-      return Promise.resolve(markTransportFailure({ success: false, durationMs: 0, error: { code: ERR_NOT_CONNECTED, message: `Server "${ctx.serverId}" not found`, data: { reason: 'not-committed' } } }, 'not-connected'));
+      return Promise.resolve(markTransportFailure({ success: false, durationMs: 0, error: { code: ERR_NOT_CONNECTED, message: `Server "${ctx.serverId}" not found`, data: { reason: 'not-committed' } } }, 'not-connected', 'not-sent'));
     }
     // 13.2.0: the session opened with the server config of the call's generation (never one of another generation).
     const configKey = this.deps.serverKey?.(target);
@@ -932,20 +932,20 @@ export class ToolInvoker {
     const fed = this.deps.federation;
     const canFailover = ctx.kind === 'tool' && !ctx.fromPeer && !!fed?.failsOver(ctx.serverId);
     const local = await this.callLocal(ctx, span, pre);
-    if (!canFailover || classifyFailure(local) !== 'not-connected') return local;
+    if (!canFailover || ctx.signal?.aborted || !canRetryDisconnect(local)) return local;
     const tenant = this.tenantOf(ctx);
     const peers = fed!.candidates(ctx.serverId, ctx.name).filter((p) => this.deps.compliance?.residencyAllows(tenant, p.region) ?? true);
+    let last = local;
     for (const peer of peers) {
+      if (ctx.signal?.aborted) break;
       logger.warn(`${ctx.serverId}/${ctx.name}: local server unavailable; failing over to peer gateway "${peer.id}"`);
       const r = await fed!.forward(peer, { server: ctx.serverId, tool: ctx.name, arguments: ctx.params, clientId: ctx.clientId, tenant: this.tenantOf(ctx) }, ctx.timeoutMs);
       span.setAttribute('mcp.federation.peer', peer.id);
-      if (r.success || classifyFailure(r) !== 'not-connected') {
-        const { peer: _p, ...rest } = r;
-        void _p;
-        return rest;
-      }
+      const { peer: _p, ...result } = r;
+      last = result;
+      if (!canRetryDisconnect(result)) break;
     }
-    return local;
+    return last;
   }
 
   get federation(): Federation | undefined {
@@ -1007,7 +1007,8 @@ export class ToolInvoker {
       }
       lb.report(target, ctx.serverId, failure, result?.durationMs ?? 0);
       const last = i === attempts - 1 || ctx.signal?.aborted;
-      if (failure === undefined || !failoverOn.includes(failure) || last) {
+      const uncertainTool = ctx.kind === 'tool' && failure === 'not-connected' && !canRetryDisconnect(result);
+      if (failure === undefined || !failoverOn.includes(failure) || uncertainTool || last) {
         this.routed(ctx, target, span);
         if (tried.length > 1) this.deps.telemetry?.failovers.inc({ server: ctx.serverId }, tried.length - 1);
         span.setAttribute('mcp.upstream.id', target);
@@ -1031,7 +1032,7 @@ export class ToolInvoker {
     const t0 = Date.now();
     const first = await this.send(ctx, target);
     const tf = transportFailureOf(first);
-    if (!tf?.unsent || tf.kind !== 'not-connected' || !this.deps.proxy.waitReconnected) return first;
+    if (tf?.delivery !== 'session-expired' || tf.kind !== 'not-connected' || !this.deps.proxy.waitReconnected) return first;
     const timeout = ctx.timeoutMs ?? this.deps.serverConfig?.(target)?.timeout ?? 30_000;
     const deadline = t0 + timeout;
     const waitMs = Math.min(RESEND_WAIT_MS, deadline - Date.now());
@@ -1137,6 +1138,11 @@ export class ToolInvoker {
   get recorder(): ReplayRecorder | undefined {
     return this.deps.recorder;
   }
+}
+
+function canRetryDisconnect(result: ProxyResponse | undefined): boolean {
+  const failure = transportFailureOf(result);
+  return failure?.kind === 'not-connected' && failure.delivery !== 'unknown';
 }
 
 /**

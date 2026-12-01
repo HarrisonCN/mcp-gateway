@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The gateway retries when an upstream disconnects during initial tool or catalog discovery. Health
   reports the connection as online only after a live handshake. A reload candidate that disconnects
   during discovery leaves the installed session serving calls.
+- A lost tool reply returns a failure to the caller. The default replica and federation policies now
+  switch nodes only when the gateway knows the tool was never executed. A truncated peer reply also
+  returns a failure. New calls can still use a healthy backup.
 
 ## [17.1.0] - 2026-11-30
 

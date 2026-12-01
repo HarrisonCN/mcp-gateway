@@ -99,6 +99,7 @@ export async function startHttpUpstream(opts = {}) {
       if (msg.method === 'tools/list') return reply({ result: { tools: TOOLS } });
       if (msg.method !== 'tools/call') return reply({ error: { code: -32601, message: 'unknown method' } });
       state.calls++;
+      if (state.mode === 'drop-reply') return res.destroy();
       const { name, arguments: args } = msg.params ?? {};
       if (state.mode === 'stall') {
         state.stalled.add(res);
@@ -147,7 +148,7 @@ export async function startHttpUpstream(opts = {}) {
       return `http://127.0.0.1:${state.port}/mcp`;
     },
     state,
-    /** `ok` | `slow` | `stall` | `error`. Leaving `stall` releases nothing: stalled requests stay open until the client gives up. */
+    /** `ok` | `slow` | `stall` | `error` | `drop-reply`. Leaving `stall` releases nothing: stalled requests stay open until the client gives up. */
     setMode(mode) {
       state.mode = mode;
     },
