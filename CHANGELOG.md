@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After an upstream rejects a request because its HTTP session expired, the original timeout now covers
   the first attempt, waiting for reconnection and the single resend. Cancelling while waiting releases
   the reconnect listener immediately and returns the usual cancellation error.
+- The gateway retries when an upstream disconnects during initial tool or catalog discovery. Health
+  reports the connection as online only after a live handshake. A reload candidate that disconnects
+  during discovery leaves the installed session serving calls.
 
 ## [17.1.0] - 2026-11-30
 

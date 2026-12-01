@@ -37,6 +37,8 @@ export interface UpstreamChannel {
   close(): Promise<void>;
   /** Called for every message received from the server. */
   onmessage?: (message: JsonRpcMessage) => void;
+  /** Known transport loss when delivery of `onclose` is deferred until a failed send settles. */
+  readonly closeReason?: Error;
   /** Called once when the channel is lost without `close()` being called. */
   onclose?: (error: Error) => void;
   /** Informs HTTP-based channels of the protocol version negotiated in `initialize`. */

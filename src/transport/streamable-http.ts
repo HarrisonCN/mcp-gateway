@@ -43,7 +43,10 @@ export class StreamableHttpChannel implements UpstreamChannel {
   private sessionId?: string;
   private protocolVersion?: string;
   private closed = false;
-  private lost = false;
+  private loss?: Error;
+  get closeReason(): Error | undefined {
+    return this.loss;
+  }
   /** 13.6.0: standalone GET stream (unsolicited server messages). */
   private getStream?: AbortController;
   private lastEventId?: string;
@@ -75,7 +78,7 @@ export class StreamableHttpChannel implements UpstreamChannel {
   }
 
   async send(message: JsonRpcMessage): Promise<void> {
-    if (this.closed || this.lost) throw new Error('Streamable HTTP channel is closed');
+    if (this.closed || this.loss) throw new Error('Streamable HTTP channel is closed');
 
     const key: JsonRpcId | symbol =
       message.method !== undefined && message.id !== undefined && message.id !== null ? message.id : Symbol('post');
@@ -173,12 +176,12 @@ export class StreamableHttpChannel implements UpstreamChannel {
 
   /** 13.6.0: open (or re-open after a drop) the standalone GET stream. Never throws. */
   private openGetStream(attempt: number): void {
-    if (this.closed || this.lost || this.getStream) return;
+    if (this.closed || this.loss || this.getStream) return;
     const abort = new AbortController();
     this.getStream = abort;
     const retry = () => {
       if (this.getStream === abort) this.getStream = undefined;
-      if (this.closed || this.lost || abort.signal.aborted || attempt >= 5) return;
+      if (this.closed || this.loss || abort.signal.aborted || attempt >= 5) return;
       const t = setTimeout(() => this.openGetStream(attempt + 1), Math.min(5000, 250 * 2 ** attempt));
       t.unref?.();
     };
@@ -226,14 +229,13 @@ export class StreamableHttpChannel implements UpstreamChannel {
    * (and its `unsent` flag) first; the other in-flight requests then fail with the plain loss.
    */
   private loseSoon(err: Error): void {
-    setImmediate(() => this.lose(err));
-  }
-
-  private lose(err: Error): void {
-    if (this.closed || this.lost) return;
-    this.lost = true;
-    this.abortAll();
-    this.onclose?.(err);
+    if (this.closed || this.loss) return;
+    this.loss = err;
+    setImmediate(() => {
+      if (this.closed) return;
+      this.abortAll();
+      this.onclose?.(err);
+    });
   }
 
   private abortAll(): void {
@@ -247,7 +249,7 @@ export class StreamableHttpChannel implements UpstreamChannel {
     if (this.closed) return;
     this.closed = true;
     this.abortAll();
-    if (!this.sessionId || this.lost) return;
+    if (!this.sessionId || this.loss) return;
     // Politely end the session; servers may answer 405 if they do not support it.
     try {
       const res = await upstreamFetch(this.config)(this.url, {
