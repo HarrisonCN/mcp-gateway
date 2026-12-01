@@ -44,6 +44,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         return n < Number(args.failures ?? 1) ? err(msg.id, `flaky failure ${n + 1}`) : ok(msg.id, { ok: true, attempt: n + 1 });
       }
       record({ tool: name, args });
+      if (process.env.EXIT_AFTER_RECORD === name) process.exit(3);
       if (name === 'hang') return;
       if (name === 'fail') return err(msg.id, 'upstream refused');
       if (name === 'slow') return void setTimeout(() => ok(msg.id, { slow: true, ...args }), Number(args.ms ?? 100));

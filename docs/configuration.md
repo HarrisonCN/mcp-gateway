@@ -357,6 +357,11 @@ stays connected but stops answering pings is recycled after `health.restartAfter
 answers 404 for an expired session (it restarted) gets the call resent once on its new session — the request was
 refused unprocessed, so this is never a duplicate.
 
+For tool calls, the default `not-connected` policy switches replicas when the request could not be sent or
+the primary explicitly rejected its expired HTTP session. If the connection drops after dispatch, the gateway
+returns the connection error. The tool may have completed. Check its recorded outcome before retrying.
+A new call can use another healthy replica.
+
 ## Developer portal (3.8)
 
 ```yaml
@@ -440,7 +445,9 @@ federation:
 - **Cross-region failover:** a call to a local server matching `failover.servers` that is not connected (all
   replicas down) is forwarded to the best healthy peer exporting it online (lowest `priority`, then latency). The
   peer runs it under client id `peer:<gatewayId>` through its own policy, quotas and audit. Forwarded calls are never
-  forwarded again.
+  forwarded again. An in-flight local tool with a lost reply ends at the original node. If the selected peer
+  refuses the connection before dispatch, the gateway can try the next healthy peer. A lost or incomplete
+  peer reply ends the call and marks that peer unhealthy. Forwarded tool POSTs reject redirects.
 - **Remote servers:** `POST /api/v1/tools/call` with `server: "<id>@<peer>"` calls a server that only a peer has
   (client scopes apply to the full `<id>@<peer>` id).
 
