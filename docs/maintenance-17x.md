@@ -96,6 +96,7 @@
 - 在 `2f2f65d`，上游已记录工具调用、回复前连接中断时，stdio、SSE、WebSocket 和 Streamable HTTP 的备用副本都再次执行了同一请求。
 - 默认副本切换与联邦转发现在检查请求是否已发出。发送前无可用会话及 HTTP 会话过期明确拒绝仍可切换；发送后丢失回复会把错误返回调用方。联邦对端回复截断也返回错误。
 - `test/disconnect-failover.test.ts` 记录原节点与备用节点的执行次数，也覆盖下一笔独立请求、HTTP 404，以及联邦对端拒绝建立连接时可继续切换。
+- [PR #279](https://github.com/HarrisonCN/mcp-gateway/pull/279) 首次 CI 在依赖审计阶段发现 GHSA-ghv9-86vm-4v8m。根项目和 JS 客户端的开发依赖锁定版本一并从 cross-spawn 7.0.6 更新为 7.1.2。
 
 ## 生产部署配置与凭据
 
