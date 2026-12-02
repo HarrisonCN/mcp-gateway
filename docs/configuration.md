@@ -582,7 +582,7 @@ cache:
   rules:                      # first match wins
     - tools: ['github/search_*', 'docs/*']
       ttlSeconds: 300
-      scope: client           # default: a cache per caller; `shared` = one for everybody
+      scope: client           # default: a cache per caller; `shared` = one within the tenant
     - servers: [weather]
       tools: [forecast]
       scope: shared
@@ -590,10 +590,11 @@ cache:
       dedupeOnly: true        # share identical in-flight calls, never cache
 ```
 
-- Key: server, tool, canonical JSON of the arguments (key order does not matter) and — with `scope: client` — the
-  caller id. Only successful results that are not `isError` are cached.
-- **In-flight de-duplication** (`dedupe`, default on): identical calls arriving while the first one runs share its
-  upstream request (they also share its cancellation).
+- The cache key includes the configuration generation, server, routed target, tool, canonical arguments and tenant.
+  Client-scoped entries also include the caller identity and authorization scope. Only successful tool results are cached.
+- With in-flight de-duplication enabled (the default), identical calls share one upstream request. Each caller can
+  cancel independently. The final caller to leave cancels the upstream request. An immediate retry starts fresh,
+  and a late reply from the abandoned request is discarded.
 - Order: plugins `onToolCall` → policy → **cache** → upstream → output filter → `onResponse`. Refused calls never
   reach the cache; the output filter runs on cached results too.
 - `GET /api/v1/cache` (stats: entries, hits, misses, deduped, evictions), `DELETE /api/v1/cache[?server=id]` (purge).

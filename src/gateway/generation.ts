@@ -102,9 +102,10 @@ export class Generations {
     return callGeneration.getStore();
   }
 
-  /** Pin the current generation for one call. */
-  acquire(): GenerationPin {
-    const s = this.cur;
+  /** Pin the current generation or retain an existing one while shared upstream work finishes. */
+  acquire(generation = this.cur.gen): GenerationPin {
+    const s = this.slots.get(generation.id);
+    if (!s || s.gen !== generation) throw new Error('Cannot pin a retired or unknown generation');
     s.refs++;
     let done = false;
     return {

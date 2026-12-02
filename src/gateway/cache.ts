@@ -18,10 +18,13 @@
  */
 
 import { createHash } from 'node:crypto';
+import { requestCancelled } from '../proxy/index.js';
 import { globToRegExp } from '../utils/tool-filter.js';
 import type { CacheConfig, CacheRule, ProxyResponse } from '../utils/types.js';
 
 export interface CacheKeyInput {
+  /** Keep results and pending work within the configuration that authorized the call. */
+  generation?: number;
   serverId: string;
   /** Server the call is actually sent to after a routing split (13.1.1); part of the key so split targets never share entries. */
   target?: string;
@@ -58,6 +61,13 @@ function toolMatches(patterns: string[] | undefined, serverId: string, tool: str
   return patterns.some((p) => globToRegExp(p).test(p.includes('/') ? `${serverId}/${tool}` : tool));
 }
 
+type FetchTool = (signal?: AbortSignal) => Promise<ProxyResponse>;
+type Outcome = PromiseSettledResult<ProxyResponse>;
+interface Flight {
+  controller: AbortController;
+  waiters: Set<(outcome: Outcome) => void>;
+}
+
 interface Entry {
   value: ProxyResponse;
   expires: number;
@@ -76,7 +86,7 @@ export interface CacheStats {
 
 export class ToolCache {
   private readonly entries = new Map<string, Entry>();
-  private readonly inflight = new Map<string, Promise<ProxyResponse>>();
+  private readonly inflight = new Map<string, Flight>();
   private stats = { hits: 0, misses: 0, deduped: 0, evictions: 0 };
 
   constructor(
@@ -107,16 +117,18 @@ export class ToolCache {
       (rule.scope ?? 'client') === 'client'
         ? [k.tenant ?? null, k.principal?.kind ?? 'client', k.clientId ?? 'anonymous', k.principal?.actors ?? [], scopeFingerprint(k.principal)]
         : ['*', k.tenant ?? null];
-    return JSON.stringify([k.serverId, target, k.tool, who, canonicalJson(k.args)]);
+    const parts = [k.serverId, target, k.tool, who, canonicalJson(k.args)];
+    return JSON.stringify(k.generation === undefined ? parts : [...parts, k.generation]);
   }
 
   /**
    * Run `fetch` through the cache. Returns the result and whether it came from
    * the cache (`hit`) or a concurrent identical call (`shared`).
    */
-  async run(k: CacheKeyInput, fetch: () => Promise<ProxyResponse>): Promise<{ result: ProxyResponse; status: 'hit' | 'miss' | 'shared' | 'bypass' }> {
+  async run(k: CacheKeyInput, fetch: FetchTool, signal?: AbortSignal): Promise<{ result: ProxyResponse; status: 'hit' | 'miss' | 'shared' | 'bypass' }> {
+    if (signal?.aborted) return { result: requestCancelled(0), status: 'bypass' };
     const rule = this.rule(k.serverId, k.tool);
-    if (!rule) return { result: await fetch(), status: 'bypass' };
+    if (!rule) return { result: await fetch(signal), status: 'bypass' };
     const key = this.key(rule, k);
     const cached = rule.dedupeOnly ? undefined : this.entries.get(key);
     if (cached && cached.expires > this.now()) {
@@ -127,23 +139,63 @@ export class ToolCache {
       return { result: cached.value, status: 'hit' };
     }
     if (cached) this.entries.delete(key);
-    if (rule.dedupe !== false) {
-      const pending = this.inflight.get(key);
-      if (pending) {
-        this.stats.deduped++;
-        return { result: await pending, status: 'shared' };
-      }
+    const pending = rule.dedupe !== false && this.inflight.get(key);
+    if (pending) {
+      this.stats.deduped++;
+      return { result: await this.join(key, pending, signal), status: 'shared' };
     }
     this.stats.misses++;
-    const p = fetch();
-    if (rule.dedupe !== false) this.inflight.set(key, p);
-    try {
-      const result = await p;
-      if (!rule.dedupeOnly && cacheable(result)) this.store(key, k.serverId, result, rule.ttlSeconds ?? this.cfg()?.defaultTtlSeconds ?? 60);
+    const remember = (result: ProxyResponse) => {
+      if (!rule.dedupeOnly && cacheable(result)) {
+        this.store(key, k.serverId, result, rule.ttlSeconds ?? this.cfg()?.defaultTtlSeconds ?? 60);
+      }
+    };
+    if (rule.dedupe === false) {
+      const result = await fetch(signal);
+      if (!signal?.aborted) remember(result);
       return { result, status: 'miss' };
-    } finally {
-      if (this.inflight.get(key) === p) this.inflight.delete(key);
     }
+
+    const flight: Flight = { controller: new AbortController(), waiters: new Set() };
+    this.inflight.set(key, flight);
+    const first = this.join(key, flight, signal);
+    const dispatch = async () => {
+      let outcome: Outcome;
+      try {
+        const value = await fetch(flight.controller.signal);
+        if (!flight.controller.signal.aborted) remember(value);
+        outcome = { status: 'fulfilled', value };
+      } catch (reason) {
+        outcome = { status: 'rejected', reason };
+      }
+      if (this.inflight.get(key) === flight) this.inflight.delete(key);
+      for (const waiter of flight.waiters) waiter(outcome);
+      flight.waiters.clear();
+    };
+    void dispatch();
+    return { result: await first, status: 'miss' };
+  }
+
+  private join(key: string, flight: Flight, signal?: AbortSignal): Promise<ProxyResponse> {
+    const start = this.now();
+    return new Promise((resolve, reject) => {
+      const settle = (outcome: Outcome) => {
+        signal?.removeEventListener('abort', abort);
+        if (outcome.status === 'fulfilled') resolve(outcome.value);
+        else reject(outcome.reason);
+      };
+      const abort = () => {
+        flight.waiters.delete(settle);
+        if (flight.waiters.size === 0) {
+          // A synchronous retry from an abort listener must get a fresh request.
+          this.inflight.delete(key);
+          flight.controller.abort();
+        }
+        resolve(requestCancelled(Math.max(0, this.now() - start)));
+      };
+      flight.waiters.add(settle);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
   }
 
   private store(key: string, serverId: string, value: ProxyResponse, ttlSeconds: number): void {
