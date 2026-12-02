@@ -19,7 +19,7 @@ Streamable HTTP at `/mcp` or a REST API under `/api/v1` — and the gateway auth
 do, routes the call to the right upstream and records what happened. Keys, scopes, rate limits, policy, logs and
 metrics live in one place instead of in every client.
 
-Current npm release: **17.1.1**. Live dashboard demo with simulated traffic, no backend:
+Current npm release: **17.1.1**. [Latest GitHub release](https://github.com/HarrisonCN/mcp-gateway/releases/latest). Live dashboard demo with simulated traffic, no backend:
 <https://harrisoncn.github.io/mcp-gateway/>
 
 ## Contents
