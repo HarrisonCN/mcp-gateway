@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [17.1.1] - 2026-12-02
+
 ### Fixed
 - After an upstream rejects a request because its HTTP session expired, the original timeout now covers
   the first attempt, waiting for reconnection and the single resend. Cancelling while waiting releases
@@ -22,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Federated tool failover now spends the remaining call timeout across peer attempts. Cancelling an
   in-flight forwarded request, or reaching its deadline, stops the POST without marking the peer
   unhealthy. A receiving gateway propagates a disconnected forwarding request to its upstream tool.
+
+### Changed
+- Updated the gateway and JavaScript client development locks to cross-spawn 7.1.2. The JavaScript
+  client test suite uses Vitest 4 and its CI now audits development dependencies.
 
 ## [17.1.0] - 2026-11-30
 
