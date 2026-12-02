@@ -339,7 +339,7 @@ export class Gateway {
       plugins: this.plugins,
       pluginList: () => callGeneration.getStore()?.plugins ?? this.plugins.list(),
       toolInfo: (serverId, tool) => this.registry.getTools(serverId).find((t) => t.name === tool),
-      generations: { acquire: () => this.gens.acquire() },
+      generations: this.gens,
       cache: new ToolCache(() => this.cfgNow().cache),
       recorder: new ReplayRecorder(() => this.cfgNow().replay),
       usage: new UsageMeter(() => this.cfgNow().quotas),

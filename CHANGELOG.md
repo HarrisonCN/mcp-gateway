@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [17.1.2] - 2026-12-02
+
+### Fixed
+- Clients sharing an in-flight tool call can cancel independently. The last cancellation stops the upstream
+  request. A retry can start immediately, and a late reply from the abandoned request cannot overwrite its result.
+- In-flight and cached tool results are scoped to the configuration generation that authorized the call.
+  Shared upstream work keeps its original generation alive until it settles.
+
 ## [17.1.1] - 2026-12-02
 
 ### Fixed

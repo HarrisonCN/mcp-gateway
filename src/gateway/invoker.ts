@@ -49,7 +49,7 @@ import { NOOP_TRACER, type Tracer } from '../observability/tracing.js';
 import { principalAttr, type Telemetry } from '../observability/telemetry.js';
 import { ERR_FORBIDDEN as ERR_FORBIDDEN_TARGET } from '../auth/authorizer.js';
 import type { ReplayRecorder } from './replay.js';
-import { callGeneration, type GenerationPin } from './generation.js';
+import { callGeneration, type ConfigGeneration, type GenerationPin } from './generation.js';
 import type { GatewayPlugin } from '../plugins/index.js';
 import { argsDigest, makeSnapshot, snapshotMismatch, type FinalCallSnapshot } from './final-call.js';
 export type { FinalCallSnapshot } from './final-call.js';
@@ -193,7 +193,7 @@ export interface InvokerDeps {
    * `tenantsOf`, `serverConfig`, `exposed`, `serverKey`, `pluginList` deps) resolves in the pinned generation while
    * the call runs — the gateway's closures read `callGeneration`.
    */
-  generations?: { acquire(): GenerationPin };
+  generations?: { acquire(generation?: ConfigGeneration): GenerationPin };
   /** 13.2.0: identity of a server's config in the pinned generation (selects the upstream session of that config). */
   serverKey?: (serverId: string) => string | undefined;
   /** 13.2.0: plugin instances of the pinned generation (default: the host's active ones). */
@@ -769,16 +769,40 @@ export class ToolInvoker {
         result = preset;
       } else if (cache) {
         let upMs = -1;
-        const timedUpstream = async () => {
+        const timedUpstream = async (signal?: AbortSignal) => {
+          const pinned = callGeneration.getStore();
+          const shared = signal !== ctx.signal;
+          const lease = shared && pinned ? this.deps.generations?.acquire(pinned) : undefined;
           const u0 = performance.now();
           try {
-            return await this.callUpstream(ctx, span, pre);
+            if (!shared) return await this.callUpstream(ctx, span, pre);
+            const onProgress = ctx.onProgress && ((update: ProgressUpdate) => {
+              if (!ctx.signal?.aborted) ctx.onProgress?.(update);
+            });
+            const upstream = { ...ctx, signal, onProgress };
+            const routed = pre && { ...pre, ctx: { ...pre.ctx, signal, onProgress } };
+            return await this.callUpstream(upstream, span, routed);
           } finally {
+            lease?.release();
             upMs = performance.now() - u0;
           }
         };
         const c0 = performance.now();
-        const out = await cache.run({ serverId: ctx.serverId, target: pre?.ctx.serverId, tool: ctx.name, args: pre?.ctx.params ?? ctx.params, clientId: ctx.clientId, tenant: this.tenantOf(ctx), principal: { kind: ctx.principal.kind, actors: ctx.identity?.actors ?? [], scope: ctx.principal.scope, delegation: ctx.principal.delegation } }, timedUpstream);
+        const out = await cache.run({
+          generation,
+          serverId: ctx.serverId,
+          target: pre?.ctx.serverId,
+          tool: ctx.name,
+          args: pre?.ctx.params ?? ctx.params,
+          clientId: ctx.clientId,
+          tenant: this.tenantOf(ctx),
+          principal: {
+            kind: ctx.principal.kind,
+            actors: ctx.identity?.actors ?? [],
+            scope: ctx.principal.scope,
+            delegation: ctx.principal.delegation,
+          },
+        }, timedUpstream, ctx.signal);
         const spent = performance.now() - c0;
         if (upMs >= 0) clock.add('upstream', upMs);
         clock.add('cache', Math.max(0, spent - Math.max(0, upMs)));
