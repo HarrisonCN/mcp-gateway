@@ -57,7 +57,7 @@ export const MCP_PROTOCOL_VERSION = '2025-06-18';
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
 const MAX_TOOL_PAGES = 100;
-const DEFAULT_TIMEOUT_MS = 30_000;
+export const DEFAULT_TIMEOUT_MS = 30_000;
 
 // JSON-RPC error codes used by the gateway
 export const ERR_NOT_CONNECTED = -32000;
@@ -89,6 +89,14 @@ export function markTransportFailure<T extends ProxyResponse>(r: T, kind: Transp
 
 export function transportFailureOf(r: ProxyResponse | undefined): FailureDetails | undefined {
   return r?.error ? TRANSPORT_FAILURES.get(r.error) : undefined;
+}
+
+export function requestTimedOut(timeoutMs: number, durationMs: number): ProxyResponse {
+  return markTransportFailure({ success: false, error: { code: ERR_TIMEOUT, message: `Request timed out after ${timeoutMs}ms` }, durationMs }, 'timeout');
+}
+
+export function requestCancelled(durationMs: number): ProxyResponse {
+  return { success: false, error: { code: ERR_CANCELLED, message: 'Request cancelled' }, durationMs };
 }
 
 /** Whether a channel error means the server refused the request unprocessed (session expired, HTTP 404). */
@@ -979,16 +987,11 @@ export class McpProxy extends EventEmitter {
     const serverId = session.config.id;
     const startTime = Date.now();
     const deadline = startTime + timeout;
-    const timedOut = (): ProxyResponse =>
-      markTransportFailure({ success: false, error: { code: ERR_TIMEOUT, message: `Request timed out after ${timeout}ms` }, durationMs: Date.now() - startTime }, 'timeout');
+    const timedOut = (): ProxyResponse => requestTimedOut(timeout, Date.now() - startTime);
     const notConnected = (message: string, delivery: RequestDelivery = 'unknown'): ProxyResponse =>
       markTransportFailure({ success: false, error: { code: ERR_NOT_CONNECTED, message }, durationMs: Date.now() - startTime }, 'not-connected', delivery);
 
-    const cancelled = (): ProxyResponse => ({
-      success: false,
-      error: { code: ERR_CANCELLED, message: 'Request cancelled' },
-      durationMs: Date.now() - startTime,
-    });
+    const cancelled = (): ProxyResponse => requestCancelled(Date.now() - startTime);
 
     if (session.closed || session.channel.closeReason) return notConnected(`No session for server "${serverId}"`, 'not-sent');
     if (signal?.aborted) return cancelled();
