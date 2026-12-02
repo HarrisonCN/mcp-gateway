@@ -448,6 +448,10 @@ federation:
   forwarded again. An in-flight local tool with a lost reply ends at the original node. If the selected peer
   refuses the connection before dispatch, the gateway can try the next healthy peer. A lost or incomplete
   peer reply ends the call and marks that peer unhealthy. Forwarded tool POSTs reject redirects.
+  Each peer attempt receives only the time left after local routing and earlier peer attempts.
+  The receiving gateway also applies its own upstream timeout if shorter. A caller cancellation or an
+  expired forwarding deadline stops the in-flight POST and preserves peer health. An updated receiver
+  sends MCP cancellation to its running upstream request when that forwarding connection closes.
 - **Remote servers:** `POST /api/v1/tools/call` with `server: "<id>@<peer>"` calls a server that only a peer has
   (client scopes apply to the full `<id>@<peer>` id).
 

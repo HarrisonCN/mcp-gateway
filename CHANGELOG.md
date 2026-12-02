@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A lost tool reply returns a failure to the caller. The default replica and federation policies now
   switch nodes only when the gateway knows the tool was never executed. A truncated peer reply also
   returns a failure. New calls can still use a healthy backup.
+- Federated tool failover now spends the remaining call timeout across peer attempts. Cancelling an
+  in-flight forwarded request, or reaching its deadline, stops the POST without marking the peer
+  unhealthy. A receiving gateway propagates a disconnected forwarding request to its upstream tool.
 
 ## [17.1.0] - 2026-11-30
 

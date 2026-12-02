@@ -20,7 +20,7 @@ import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import type { FederationConfig, ProxyResponse } from '../utils/types.js';
 import { globToRegExp } from '../utils/tool-filter.js';
 import { logger } from '../utils/logger.js';
-import { ERR_NOT_CONNECTED, markTransportFailure } from '../proxy/index.js';
+import { DEFAULT_TIMEOUT_MS, ERR_NOT_CONNECTED, markTransportFailure, requestCancelled, requestTimedOut } from '../proxy/index.js';
 
 export const FEDERATION_HEADER = 'x-mcp-federation';
 export const MAX_SKEW_MS = 5 * 60_000;
@@ -138,14 +138,14 @@ export class Federation {
     };
   }
 
-  private async signedFetch(peer: PeerState, method: 'GET' | 'POST', path: string, body = '', timeoutMs = 10_000): Promise<Response> {
+  private async signedFetch(peer: PeerState, method: 'GET' | 'POST', path: string, body = '', signal = AbortSignal.timeout(10_000)): Promise<Response> {
     const url = `${peer.url.replace(/\/+$/, '')}${path}`;
     const f = this.deps.fetch ?? fetch;
     return f(url, {
       method,
       headers: { [FEDERATION_HEADER]: signFederation(this.gatewayId, this.secret(), method, path, body, this.now()), ...(body ? { 'content-type': 'application/json' } : {}) },
       ...(method === 'POST' ? { body, redirect: 'error' as const } : {}),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     });
   }
 
@@ -215,16 +215,21 @@ export class Federation {
   }
 
   /** Forward a tool call to a peer. */
-  async forward(peer: PeerState, req: { server: string; tool: string; arguments: Record<string, unknown>; clientId?: string; tenant?: string }, timeoutMs = 30_000): Promise<ProxyResponse & { peer: string }> {
+  async forward(peer: PeerState, req: { server: string; tool: string; arguments: Record<string, unknown>; clientId?: string; tenant?: string }, timeoutMs = DEFAULT_TIMEOUT_MS, callerSignal?: AbortSignal): Promise<ProxyResponse & { peer: string }> {
+    if (callerSignal?.aborted) return { ...requestCancelled(0), peer: peer.id };
+    if (timeoutMs <= 0) return { ...requestTimedOut(timeoutMs, 0), peer: peer.id };
     const t0 = this.now();
-    const body = JSON.stringify({ server: req.server, tool: req.tool, arguments: req.arguments, origin: { clientId: req.clientId, tenant: req.tenant } });
+    const deadline = AbortSignal.timeout(timeoutMs);
+    const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
+    const body = JSON.stringify({ server: req.server, tool: req.tool, arguments: req.arguments, timeoutMs, origin: { clientId: req.clientId, tenant: req.tenant } });
     peer.forwarded++;
     let response: Response | undefined;
     try {
-      response = await this.signedFetch(peer, 'POST', '/api/v1/federation/call', body, timeoutMs);
+      response = await this.signedFetch(peer, 'POST', '/api/v1/federation/call', body, signal);
       const out = await response.json().catch(() => undefined) as {
         result?: unknown; error?: { code?: number; message?: string } | string; message?: string; code?: number;
       } | undefined;
+      signal.throwIfAborted();
       const durationMs = Math.max(0, this.now() - t0);
       if (response.ok) {
         if (!out || !Object.hasOwn(out, 'result')) throw new Error('incomplete tool response');
@@ -235,12 +240,17 @@ export class Federation {
       };
       return { success: false, error: { code: err.code ?? -32603, message: `[${peer.id}] ${err.message}` }, durationMs, peer: peer.id };
     } catch (err) {
+      const elapsed = Math.max(0, this.now() - t0);
+      if (signal.aborted) {
+        const result = deadline.aborted && signal.reason === deadline.reason ? requestTimedOut(timeoutMs, elapsed) : requestCancelled(elapsed);
+        return { ...result, peer: peer.id };
+      }
       peer.healthy = false;
       peer.lastError = err instanceof Error ? err.message : String(err);
       // A refused connection or a DNS failure precedes the POST. A lost reply leaves delivery unknown.
       const cause = err instanceof Error ? err.cause as NodeJS.ErrnoException | undefined : undefined;
       const beforeConnect = !response && (cause?.syscall === 'connect' || cause?.syscall === 'getaddrinfo');
-      return markTransportFailure({ success: false, error: { code: ERR_NOT_CONNECTED, message: `[${peer.id}] unreachable: ${peer.lastError}` }, durationMs: Math.max(0, this.now() - t0), peer: peer.id }, 'not-connected', beforeConnect ? 'not-sent' : 'unknown');
+      return markTransportFailure({ success: false, error: { code: ERR_NOT_CONNECTED, message: `[${peer.id}] unreachable: ${peer.lastError}` }, durationMs: elapsed, peer: peer.id }, 'not-connected', beforeConnect ? 'not-sent' : 'unknown');
     }
   }
 

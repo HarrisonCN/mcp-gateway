@@ -13,7 +13,7 @@ import express from 'express';
 import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import type { GatewayConfig, McpServerConfig, TenantConfig, TenantRole } from '../utils/types.js';
 import type { ServerRegistry } from '../registry/index.js';
-import { ERR_TIMEOUT, type McpProxy } from '../proxy/index.js';
+import { DEFAULT_TIMEOUT_MS, ERR_TIMEOUT, type McpProxy } from '../proxy/index.js';
 import type { MetricsCollector, ServerStateSample } from '../monitor/index.js';
 import type { ServerSupervisor } from './supervisor.js';
 import {
@@ -614,7 +614,7 @@ export function createApiRouter(
     return { ...(error.data && typeof error.data === 'object' ? (error.data as Record<string, unknown>) : {}), explain };
   };
 
-  async function runToolCall(req: Request, body: Record<string, unknown>, res: ToolCallResponse, opts: { replayOf?: string; fromPeer?: string; onProgress?: (u: { progress: number; total?: number; message?: string }) => void; signal?: AbortSignal } = {}): Promise<void> {
+  async function runToolCall(req: Request, body: Record<string, unknown>, res: ToolCallResponse, opts: { replayOf?: string; fromPeer?: string; peerTimeoutMs?: number; onProgress?: (u: { progress: number; total?: number; message?: string }) => void; signal?: AbortSignal } = {}): Promise<void> {
     const { tool, server: serverId } = body;
     const args = body.arguments ?? {};
 
@@ -650,10 +650,11 @@ export function createApiRouter(
         invoker.compliance.noteResidencyBlock();
         return void forbidden(`Data residency: peer "${peer.id}" (${peer.region ?? 'unknown region'}) is outside the allowed regions`);
       }
-      const r = await fed.forward(peer, { server: remoteId, tool, arguments: args as Record<string, unknown>, clientId: (req as AuthedRequest).clientId });
-      if (res.headersSent) return;
+      const r = await fed.forward(peer, { server: remoteId, tool, arguments: args as Record<string, unknown>, clientId: (req as AuthedRequest).clientId }, undefined, opts.signal);
+      if (res.headersSent || opts.signal?.aborted) return;
       if (r.success) return void res.json({ result: r.result, server: serverId, tool, durationMs: r.durationMs, peer: peer.id });
-      return void res.status(502).json({ error: 'Bad Gateway', message: r.error?.message, code: r.error?.code, peer: peer.id });
+      const timedOut = r.error?.code === ERR_TIMEOUT;
+      return void res.status(timedOut ? 504 : 502).json({ error: timedOut ? 'Gateway Timeout' : 'Bad Gateway', message: r.error?.message, code: r.error?.code, peer: peer.id });
     }
 
     // Resolve server: use explicit serverId or auto-discover from tool name
@@ -740,7 +741,7 @@ export function createApiRouter(
       kind: 'tool',
       method: 'tools/call',
       params: args as Record<string, unknown>,
-      timeoutMs: server.timeout,
+      timeoutMs: opts.peerTimeoutMs === undefined ? server.timeout : Math.min(opts.peerTimeoutMs, server.timeout ?? DEFAULT_TIMEOUT_MS),
       clientId: (req as AuthedRequest).clientId,
       principal: clientPrincipal((req as AuthedRequest).clientId, scopeOf(req)),
       via: 'rest',
@@ -753,7 +754,7 @@ export function createApiRouter(
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
 
-    if (res.headersSent) return;
+    if (res.headersSent || opts.signal?.aborted) return;
     if (result.traceparent) res.set('traceparent', result.traceparent);
 
     if (!result.success && result.error?.code === ERR_QUOTA_EXCEEDED) {
@@ -1517,7 +1518,22 @@ export function createApiRouter(
       if (!peer) return;
       const b = (req.body ?? {}) as Record<string, unknown>;
       (req as AuthedRequest).clientId = `peer:${peer}`;
-      await runToolCall(req, { server: b.server, tool: b.tool, arguments: b.arguments ?? {} }, res as unknown as ToolCallResponse, { fromPeer: peer });
+      const timeout = b.timeoutMs;
+      if (timeout !== undefined && (typeof timeout !== 'number' || !Number.isSafeInteger(timeout) || timeout <= 0)) {
+        res.status(400).json({ error: 'Bad Request', message: 'timeoutMs must be a positive integer' });
+        return;
+      }
+      const abort = new AbortController();
+      const onClose = () => { if (!res.writableFinished) abort.abort(); };
+      if (res.destroyed) return;
+      res.once('close', onClose);
+      try {
+        await runToolCall(req, { server: b.server, tool: b.tool, arguments: b.arguments ?? {} }, res, {
+          fromPeer: peer, peerTimeoutMs: timeout, signal: abort.signal,
+        });
+      } finally {
+        res.off('close', onClose);
+      }
     }),
   );
 

@@ -35,7 +35,7 @@ POLICY_ERROR_CODES.add(ERR_RESIDENCY);
 POLICY_ERROR_CODES.add(ERR_PII_BLOCKED);
 export { ERR_PLUGIN_REJECTED };
 import { logger } from '../utils/logger.js';
-import { ERR_CANCELLED, ERR_NOT_CONNECTED, ERR_TIMEOUT, markTransportFailure, transportFailureOf } from '../proxy/index.js';
+import { DEFAULT_TIMEOUT_MS, ERR_NOT_CONNECTED, markTransportFailure, requestCancelled, requestTimedOut, transportFailureOf } from '../proxy/index.js';
 import type { FailureKind, LoadBalancer } from './balancer.js';
 import type { RouteDecision, SmartRouter } from './routing.js';
 import type { SecretManager } from '../secrets/index.js';
@@ -931,18 +931,24 @@ export class ToolInvoker {
   private async callUpstream(ctx: InvokeContext, span: ReturnType<Tracer['startSpan']>, pre?: PreRoute): Promise<ProxyResponse> {
     const fed = this.deps.federation;
     const canFailover = ctx.kind === 'tool' && !ctx.fromPeer && !!fed?.failsOver(ctx.serverId);
+    if (!canFailover) return this.callLocal(ctx, span, pre);
+    const start = Date.now();
+    const timeout = ctx.timeoutMs ?? this.deps.serverConfig?.(pre?.ctx.serverId ?? ctx.serverId)?.timeout ?? DEFAULT_TIMEOUT_MS;
     const local = await this.callLocal(ctx, span, pre);
-    if (!canFailover || ctx.signal?.aborted || !canRetryDisconnect(local)) return local;
+    if (!canRetryDisconnect(local)) return local;
     const tenant = this.tenantOf(ctx);
     const peers = fed!.candidates(ctx.serverId, ctx.name).filter((p) => this.deps.compliance?.residencyAllows(tenant, p.region) ?? true);
     let last = local;
     for (const peer of peers) {
-      if (ctx.signal?.aborted) break;
+      const elapsed = Math.max(0, Date.now() - start);
+      if (ctx.signal?.aborted) return requestCancelled(elapsed);
+      const remaining = timeout - elapsed;
+      if (remaining <= 0) return requestTimedOut(timeout, elapsed);
       logger.warn(`${ctx.serverId}/${ctx.name}: local server unavailable; failing over to peer gateway "${peer.id}"`);
-      const r = await fed!.forward(peer, { server: ctx.serverId, tool: ctx.name, arguments: ctx.params, clientId: ctx.clientId, tenant: this.tenantOf(ctx) }, ctx.timeoutMs);
+      const r = await fed!.forward(peer, { server: ctx.serverId, tool: ctx.name, arguments: ctx.params, clientId: ctx.clientId, tenant }, remaining, ctx.signal);
       span.setAttribute('mcp.federation.peer', peer.id);
       const { peer: _p, ...result } = r;
-      last = result;
+      last = { ...result, durationMs: Math.max(0, Date.now() - start) };
       if (!canRetryDisconnect(result)) break;
     }
     return last;
@@ -1033,17 +1039,17 @@ export class ToolInvoker {
     const first = await this.send(ctx, target);
     const tf = transportFailureOf(first);
     if (tf?.delivery !== 'session-expired' || tf.kind !== 'not-connected' || !this.deps.proxy.waitReconnected) return first;
-    const timeout = ctx.timeoutMs ?? this.deps.serverConfig?.(target)?.timeout ?? 30_000;
+    const timeout = ctx.timeoutMs ?? this.deps.serverConfig?.(target)?.timeout ?? DEFAULT_TIMEOUT_MS;
     const deadline = t0 + timeout;
     const waitMs = Math.min(RESEND_WAIT_MS, deadline - Date.now());
     const connected = waitMs > 0 && (await this.deps.proxy.waitReconnected(target, t0 - 1, waitMs, ctx.signal));
     const durationMs = Date.now() - t0;
     if (ctx.signal?.aborted) {
-      return { success: false, durationMs, error: { code: ERR_CANCELLED, message: 'Request cancelled' } };
+      return requestCancelled(durationMs);
     }
     const remaining = timeout - durationMs;
     if (remaining <= 0) {
-      return markTransportFailure({ success: false, durationMs, error: { code: ERR_TIMEOUT, message: `Request timed out after ${timeout}ms` } }, 'timeout');
+      return requestTimedOut(timeout, durationMs);
     }
     if (!connected) return { ...first, durationMs };
     this.resends++;
