@@ -139,7 +139,9 @@ export class Federation {
   }
 
   private async signedFetch(peer: PeerState, method: 'GET' | 'POST', path: string, body = '', signal = AbortSignal.timeout(10_000)): Promise<Response> {
-    const url = `${peer.url.replace(/\/+$/, '')}${path}`;
+    let end = peer.url.length;
+    while (end > 0 && peer.url[end - 1] === '/') end--;
+    const url = peer.url.slice(0, end) + path;
     const f = this.deps.fetch ?? fetch;
     return f(url, {
       method,
@@ -217,7 +219,9 @@ export class Federation {
   /** Forward a tool call to a peer. */
   async forward(peer: PeerState, req: { server: string; tool: string; arguments: Record<string, unknown>; clientId?: string; tenant?: string }, timeoutMs = DEFAULT_TIMEOUT_MS, callerSignal?: AbortSignal): Promise<ProxyResponse & { peer: string }> {
     if (callerSignal?.aborted) return { ...requestCancelled(0), peer: peer.id };
-    if (timeoutMs <= 0) return { ...requestTimedOut(timeoutMs, 0), peer: peer.id };
+    // Node timers take integer milliseconds and support delays up to a signed 32-bit value.
+    timeoutMs = Math.min(Math.floor(timeoutMs), 2_147_483_647);
+    if (!(timeoutMs > 0)) return { ...requestTimedOut(timeoutMs, 0), peer: peer.id };
     const t0 = this.now();
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;

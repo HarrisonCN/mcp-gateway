@@ -88,6 +88,18 @@ describe('federated call deadline', () => {
     }
   });
 
+  it('preserves the peer path prefix and uses whole milliseconds for the signed timeout', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ result: 'ok' }));
+    const f = peers(fetchImpl);
+    const p = f.peer('first')!;
+    p.url = 'https://first.invalid/gateways/eu///';
+    expect((await f.forward(p, tool, 100.75)).success).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledWith('https://first.invalid/gateways/eu/api/v1/federation/call',
+      expect.objectContaining({ body: expect.stringContaining('"timeoutMs":100,') }));
+    expect((await f.forward(p, tool, 0.75)).error?.code).toBe(ERR_TIMEOUT);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it('does not send an already cancelled request', async () => {
     const fetchImpl = vi.fn(async () => Response.json({ result: 'unexpected' }));
     const f = peers(fetchImpl);
