@@ -69,6 +69,7 @@ p{margin:0}
 .hero{position:relative;overflow:hidden}
 .hero-grid{display:grid;grid-template-columns:minmax(0,560px) minmax(0,1fr);gap:24px;max-width:1240px;margin:0 auto;padding-top:clamp(40px,7vw,96px);padding-bottom:88px;position:relative;z-index:1}
 .hero h1{font-size:clamp(40px,6vw,68px);max-width:12ch}
+html[lang=zh-CN] .hero h1{max-width:7em}
 .tag{margin-top:18px;font-size:19px;font-weight:500;color:var(--teal)}
 .hero .lede{font-size:18px}
 .ctas{display:flex;gap:10px;flex-wrap:wrap;margin-top:30px}
@@ -570,7 +571,7 @@ function layout() {
   scene.innerHTML = `<svg viewBox="0 0 ${W} ${H}" aria-hidden="true">
     <defs><pattern id="g" width="48" height="48" patternUnits="userSpaceOnUse"><path d="M48 0H0V48" fill="none" stroke="rgba(232,237,245,.045)"/></pattern></defs>
     <rect width="${W}" height="${H}" fill="url(#g)"/>
-    <g fill="none" stroke="#E8EDF5" stroke-width="${Math.max(6, R * 0.12)}" stroke-linejoin="miter">
+    <g fill="none" stroke="#E8EDF5" stroke-width="${Math.max(5, R * 0.09)}" stroke-linejoin="miter">
       <path d="M${cx} ${cy - R}H${W + 10}"/><path d="M-10 ${cy + R}H${cx}"/>
       <path d="M${cx} ${cy - R}L${cx + R} ${cy}L${cx} ${cy + R}L${cx - R} ${cy}Z"/>
     </g>
