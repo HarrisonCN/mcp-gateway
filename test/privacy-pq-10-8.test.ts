@@ -268,10 +268,15 @@ describe('post-quantum signatures (10.8)', () => {
       const pub = `${prefix}.pub.json`;
       const doc = join(dir, 'document.json');
       const args = ['verify', doc, '--public-key', pub, '--domain', 'manifest', '--subject', 'gateway.example', '--key-id', 'gw-v2', '--json'];
-      expect(run('keygen', '-o', prefix).status).toBe(0);
+      const created = run('keygen', '-o', prefix, '--json');
+      expect(created.status).toBe(0);
+      expect(JSON.parse(created.stdout)).toMatchObject({ ok: true, privateKeyFile: priv, publicKeyFile: pub });
+      expect(created.stdout).not.toContain('BEGIN PRIVATE KEY');
       const saved = snapshot(priv);
       expect(saved.mode).toBe(0o600);
-      expect(run('keygen', '-o', prefix).status).toBe(1);
+      const duplicate = run('keygen', '-o', prefix, '--json');
+      expect(duplicate.status).toBe(1);
+      expect(JSON.parse(duplicate.stdout)).toMatchObject({ ok: false });
       expect(snapshot(priv)).toEqual(saved);
       const occupied = join(dir, 'occupied');
       writeFileSync(`${occupied}.pub.json`, 'existing public artifact');

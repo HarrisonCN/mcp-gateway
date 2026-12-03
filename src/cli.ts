@@ -865,14 +865,28 @@ pqCmd
   .option('-o, --out <prefix>', 'Output prefix (writes <prefix>.hybrid.json and <prefix>.pub.json)', 'gateway')
   .option('--alg <alg>', 'ml-dsa-44 | ml-dsa-65 | ml-dsa-87', 'ml-dsa-65')
   .option('--native', 'Require the qualified native ML-DSA provider')
+  .option('--json', 'Print result metadata as JSON')
   .action(async (options) => {
     const { hybridKeygen, ML_DSA_LEVELS, pqBackend } = await import('./security/pq.js');
-    if (!ML_DSA_LEVELS.includes(options.alg)) { logger.error(`--alg must be one of ${ML_DSA_LEVELS.join(', ')}`); process.exit(1); }
     const { writeHybridKeyFiles } = await import('./security/pq-documents.js');
-    const policy = options.native ? 'native' : 'auto';
-    const keys = hybridKeygen(options.alg, policy);
-    writeHybridKeyFiles(options.out, keys);
-    console.log(`Wrote ${options.out}.hybrid.json (secret) and ${options.out}.pub.json (Ed25519 + ${options.alg}). Backend: ${pqBackend(options.alg, policy).note}`);
+    try {
+      if (!ML_DSA_LEVELS.includes(options.alg)) throw new Error(`--alg must be one of ${ML_DSA_LEVELS.join(', ')}`);
+      if (!options.out.trim()) throw new Error('--out must be a nonempty output prefix');
+      const policy = options.native ? 'native' : 'auto';
+      const keys = hybridKeygen(options.alg, policy);
+      writeHybridKeyFiles(options.out, keys);
+      const result = {
+        ok: true, algorithm: options.alg, ...pqBackend(options.alg, policy),
+        privateKeyFile: `${options.out}.hybrid.json`, publicKeyFile: `${options.out}.pub.json`,
+      };
+      if (options.json) console.log(JSON.stringify(result));
+      else console.log(`Wrote ${result.privateKeyFile} (secret) and ${result.publicKeyFile} (Ed25519 + ${result.algorithm}). Backend: ${result.note}`);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'key generation failed';
+      if (options.json) console.log(JSON.stringify({ ok: false, reason }));
+      else logger.error(reason);
+      process.exitCode = 1;
+    }
   });
 pqCmd
   .command('info')

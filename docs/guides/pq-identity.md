@@ -17,7 +17,7 @@ Its maintainers describe their testing and limitations. [NIST FIPS 204](https://
 
 ```bash
 mcp-gateway pq info --json
-mcp-gateway pq keygen -o keys/gateway --native
+mcp-gateway pq keygen -o keys/gateway --native --json
 ```
 
 Create the destination directory with restricted access before key generation. The private `.hybrid.json` file
