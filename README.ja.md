@@ -19,7 +19,7 @@
 <p align="center">
   <a href="docs/README.md">ドキュメント</a> ·
   <a href="#クイックスタート">クイックスタート</a> ·
-  <a href="https://harrisoncn.github.io/sigilrail/">ライブデモ</a> ·
+  <a href="https://harrisoncn.github.io/sigilrail/dashboard/">ライブデモ</a> ·
   <a href="#アーキテクチャ">アーキテクチャ</a> ·
   <a href="SECURITY.md">セキュリティ</a> ·
   <a href="https://github.com/HarrisonCN/sigilrail/releases">リリース</a> ·
@@ -51,7 +51,7 @@ MCP Streamable HTTP か `/api/v1` の REST API に一度つなぐだけです。
 > [リリースゲート](docs/release-gates.md)を参照してください。14.9 からの移行：[v15](docs/migrating-to-v15.md) ·
 > [v16](docs/migrating-to-v16.md) · [v17](docs/migrating-to-v17.md)。14.9 を使い続ける場合：
 > `npm i @winstonsayno/mcp-gateway@v14-lts`、イメージ `:14`。`main` ブランチでは 18.0（ポスト量子セキュリティ基盤）を
-> 開発中で、npm にはまだ公開していません。
+> 開発中です。[18.0.0-rc.1](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0-rc.1) はテスト用の GitHub プレリリースです。安定版ではありません。
 
 npm の現在のリリースは **17.1.2** です。[GitHub の最新リリース](https://github.com/HarrisonCN/sigilrail/releases/latest)。
 
@@ -366,7 +366,7 @@ fail closed は**範囲限定**です。故障したモジュールが拒否す�
 | 系列 | 最新 | npm dist-tag | イメージタグ | 状態 |
 |---|---|---|---|---|
 | 17.x | 17.1.2 | `latest`、`next` | `:17`、`:latest` | 現行 — 新機能、バグ修正、セキュリティ修正。オーナーの判断でリリース。外部セキュリティレビューと専用ハードウェアでのソークテストは未実施 |
-| 18.0 | `main` で開発中 | — | — | ポスト量子セキュリティ基盤。未公開 |
+| 18.0 RC | 18.0.0-rc.1 | [GitHub プレリリース](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0-rc.1) | `:18.0.0-rc.1` | テスト用。安定版ではありません |
 | 15.x / 16.x | — | — | — | プレリリースのみ（15.0.0-rc.4、16.0.0-rc.1）。安定版としては出ておらず、変更は 17.0.0 に含まれる |
 | 14.x | 14.9.2 | `v14-lts` | `:14` | 保守中 — 既存ユーザー向けのセキュリティ修正と重大なバグ修正。17.x へ移行してください |
 | 13.x | 13.9.5 | `v13-lts` | `:13` | 保守中 — セキュリティ修正と重大なバグ修正（終了は 2027-04-30 以降）。14.x へ移行してください |

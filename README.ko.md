@@ -19,7 +19,7 @@
 <p align="center">
   <a href="docs/README.md">문서</a> ·
   <a href="#빠른-시작">빠른 시작</a> ·
-  <a href="https://harrisoncn.github.io/sigilrail/">라이브 데모</a> ·
+  <a href="https://harrisoncn.github.io/sigilrail/dashboard/">라이브 데모</a> ·
   <a href="#아키텍처">아키텍처</a> ·
   <a href="SECURITY.md">보안</a> ·
   <a href="https://github.com/HarrisonCN/sigilrail/releases">릴리스</a> ·
@@ -51,7 +51,7 @@ HTTP 또는 `/api/v1`의 REST API로 한 번만 연결하면 됩니다. 게이�
 > [릴리스 게이트](docs/release-gates.md)를 참고하세요. 14.9에서 업그레이드: [v15](docs/migrating-to-v15.md) ·
 > [v16](docs/migrating-to-v16.md) · [v17](docs/migrating-to-v17.md). 14.9를 계속 사용하려면
 > `npm i @winstonsayno/mcp-gateway@v14-lts`, 이미지 `:14`. `main` 브랜치에서는 18.0(포스트 양자 보안 기반)을 개발 중이며
-> 아직 npm에 배포하지 않았습니다.
+> [18.0.0-rc.1](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0-rc.1)은 테스트용 GitHub 프리릴리스입니다. 안정 버전은 아닙니다.
 
 현재 npm 릴리스는 **17.1.2**입니다. [GitHub 최신 릴리스](https://github.com/HarrisonCN/sigilrail/releases/latest).
 
@@ -361,7 +361,7 @@ fail closed는 **범위가 한정됩니다**. 고장 난 모듈은 자신에게 
 | 계열 | 최신 | npm dist-tag | 이미지 태그 | 상태 |
 |---|---|---|---|---|
 | 17.x | 17.1.2 | `latest`, `next` | `:17`, `:latest` | 현재 버전 — 새 기능, 버그·보안 수정. 프로젝트 소유자의 결정으로 릴리스. 외부 보안 검토와 전용 하드웨어 소크 테스트는 미수행 |
-| 18.0 | `main`에서 개발 중 | — | — | 포스트 양자 보안 기반. 미배포 |
+| 18.0 RC | 18.0.0-rc.1 | [GitHub 프리릴리스](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0-rc.1) | `:18.0.0-rc.1` | 테스트 전용. 안정 버전 아님 |
 | 15.x / 16.x | — | — | — | 사전 릴리스만 존재(15.0.0-rc.4, 16.0.0-rc.1). 안정 버전으로 출시되지 않았고 변경 사항은 17.0.0에 포함 |
 | 14.x | 14.9.2 | `v14-lts` | `:14` | 유지 보수 중 — 기존 사용자를 위한 보안·치명적 버그 수정. 17.x로 업그레이드하세요 |
 | 13.x | 13.9.5 | `v13-lts` | `:13` | 유지 보수 중 — 보안·치명적 버그 수정(종료는 2027-04-30 이후). 14.x로 업그레이드하세요 |
