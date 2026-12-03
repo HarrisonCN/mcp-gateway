@@ -46,7 +46,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .band{padding-block:clamp(48px,7vw,104px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
 .wrap{max-width:1240px;margin:0 auto}
 h1,h2,h3{margin:0;letter-spacing:-.02em;line-height:1.08;font-weight:600}
-h2{font-size:clamp(30px,4vw,44px);max-width:20ch}
+h2{font-size:clamp(30px,4vw,44px);max-width:24ch}
 h3{font-size:19px;line-height:1.25}
 p{margin:0}
 .lede{color:var(--muted);font-size:17px;max-width:60ch;margin-top:16px}
@@ -67,7 +67,7 @@ p{margin:0}
 .icon svg{width:17px;height:17px}
 /* hero */
 .hero{position:relative;overflow:hidden}
-.hero-grid{display:grid;grid-template-columns:minmax(0,560px) minmax(0,1fr);gap:24px;max-width:1240px;margin:0 auto;padding-top:clamp(40px,7vw,96px);padding-bottom:40px;position:relative;z-index:1}
+.hero-grid{display:grid;grid-template-columns:minmax(0,560px) minmax(0,1fr);gap:24px;max-width:1240px;margin:0 auto;padding-top:clamp(40px,7vw,96px);padding-bottom:88px;position:relative;z-index:1}
 .hero h1{font-size:clamp(40px,6vw,68px);max-width:12ch}
 .tag{margin-top:18px;font-size:19px;font-weight:500;color:var(--teal)}
 .hero .lede{font-size:18px}
@@ -90,7 +90,6 @@ p{margin:0}
 .route{position:relative;list-style:none;margin:40px 0 0;padding:0;display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
 .route .track,.route .fill{position:absolute;left:0;top:13px;height:4px;width:0;background:var(--line)}
 .route .fill{background:var(--teal);transition:width .28s linear,height .28s linear}
-.route .fill.stop{background:var(--bad)}
 .st{position:relative;text-align:center;padding:0 6px}
 .st i{display:block;width:30px;height:30px;margin:0 auto;position:relative}
 .st i::before{content:"";position:absolute;inset:5px;transform:rotate(45deg);border:3px solid var(--muted);background:var(--bg);transition:.2s}
@@ -98,7 +97,7 @@ p{margin:0}
 .st span{display:block;color:var(--muted);font-size:13.5px;line-height:1.4;margin-top:4px}
 .st.pass i::before{border-color:var(--teal);background:var(--teal)}
 .st.fail i::before{border-color:var(--bad);background:var(--bad)}
-.st.skip{opacity:.4}
+.st.off{opacity:.4}
 .result{margin-top:40px;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:32px;border-top:1px solid var(--line);padding-top:32px}
 .verdict{font-size:clamp(26px,3vw,34px);font-weight:600;letter-spacing:-.02em;line-height:1.15}
 .verdict.ok{color:var(--teal)}
@@ -346,7 +345,7 @@ const I18N = {
     'foot.audit': 'There has been no independent third-party security audit of Sigilrail yet. Security work so far is internal review and automated checks in CI.',
     'foot.name': 'Sigilrail is the new name of mcp-gateway. The npm package, the command and the image keep their names. MIT License.',
     'foot.docs': 'Documentation', 'foot.rel': 'Releases', 'foot.sec': 'Security', 'foot.portal': 'Developer portal demo',
-    allowed: 'Allowed', refusedAt: 'Refused at', simLast: 'Last call',
+    allowed: 'Allowed', refusedAt: 'Refused at', simLast: 'Last call', perMin: '/ min',
   },
   zh: {
     skip: '跳到正文', 'nav.checks': '检查流程', 'nav.pq': '后量子', 'nav.demo': '在线演示', 'nav.start': '快速开始',
@@ -368,7 +367,7 @@ const I18N = {
     'foot.audit': 'Sigilrail 目前还没有经过独立第三方安全审计。迄今的安全工作是内部审查和 CI 里的自动化检查。',
     'foot.name': 'Sigilrail 是 mcp-gateway 的新名字。npm 包、命令和镜像沿用原名。MIT 许可证。',
     'foot.docs': '文档', 'foot.rel': '版本发布', 'foot.sec': '安全', 'foot.portal': '开发者门户演示',
-    allowed: '放行', refusedAt: '拒绝于', simLast: '最近一次',
+    allowed: '放行', refusedAt: '拒绝于', simLast: '最近一次', perMin: '次/分',
   },
 };
 
@@ -497,7 +496,7 @@ $('#copy').onclick = async () => {
   try { await navigator.clipboard.writeText(text); $('#copy').textContent = T('start.copied'); } catch { const r = document.createRange(); r.selectNodeContents($('#cmd')); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); }
   setTimeout(() => { $('#copy').textContent = T('start.copy'); }, 1600);
 };
-$('#langBtn').onclick = () => { lang = lang === 'zh' ? 'en' : 'zh'; store.set(LS.lang, lang); renderStatic(); };
+$('#langBtn').onclick = () => { lang = lang === 'zh' ? 'en' : 'zh'; store.set(LS.lang, lang); renderStatic(); drawSpark(); };
 
 // Route
 const route = $('#route');
@@ -520,11 +519,11 @@ function runCall(id, instant) {
     if (vertical) { el.style.left = ''; el.style.width = ''; el.style.top = a + 'px'; el.style.height = len + 'px'; } else { el.style.top = ''; el.style.height = ''; el.style.left = a + 'px'; el.style.width = len + 'px'; }
   };
   span(route.querySelector('.track'), 5);
-  const setFill = (i) => { fill.classList.toggle('stop', call.stop >= 0 && i === last); span(fill, i); };
+  const setFill = (i) => span(fill, i);
   const mark = (i) => { nodes[i].classList.add(i === call.stop ? 'fail' : 'pass'); setFill(i); };
   $('#verdict').textContent = ''; $('#why').textContent = ''; $('#trace').innerHTML = '';
   const finish = () => {
-    nodes.forEach((n, i) => { if (i > last) n.classList.add('skip'); });
+    nodes.forEach((n, i) => { if (i > last) n.classList.add('off'); });
     const v = $('#verdict');
     v.className = 'verdict ' + (call.stop < 0 ? 'ok' : 'no');
     v.textContent = call.stop < 0 ? `${T('allowed')} · ${call.code}` : `${T('refusedAt')} ${STAGES[lang][call.stop][0]} · ${call.code}`;
@@ -561,7 +560,7 @@ function layout() {
     const box = scene.getBoundingClientRect();
     const rel = (s, edge) => document.querySelector(s).getBoundingClientRect()[edge] - box.top;
     const bot = (rel('.ctas', 'bottom') + rel('.ledger', 'top')) / 2;
-    const ceiling = rel('.top', 'bottom') + 56;
+    const ceiling = rel('.top', 'bottom') + 110;
     R = Math.max(60, Math.min(W * 0.15, (bot - ceiling) / 2));
     const textRight = document.querySelector('.hero-grid > div').getBoundingClientRect().right - box.left;
     R = Math.min(R, (W - 40 - textRight - 48) / 2);
@@ -571,7 +570,7 @@ function layout() {
   scene.innerHTML = `<svg viewBox="0 0 ${W} ${H}" aria-hidden="true">
     <defs><pattern id="g" width="48" height="48" patternUnits="userSpaceOnUse"><path d="M48 0H0V48" fill="none" stroke="rgba(232,237,245,.045)"/></pattern></defs>
     <rect width="${W}" height="${H}" fill="url(#g)"/>
-    <g fill="none" stroke="#E8EDF5" stroke-width="${Math.max(6, R * 0.19)}" stroke-linejoin="miter">
+    <g fill="none" stroke="#E8EDF5" stroke-width="${Math.max(6, R * 0.12)}" stroke-linejoin="miter">
       <path d="M${cx} ${cy - R}H${W + 10}"/><path d="M-10 ${cy + R}H${cx}"/>
       <path d="M${cx} ${cy - R}L${cx + R} ${cy}L${cx} ${cy + R}L${cx - R} ${cy}Z"/>
     </g>
@@ -611,7 +610,7 @@ function tick(ts) {
     const fade = k.done ? Math.max(0, 1 - (ts - k.t0) / 700) : 1;
     if (k.done && fade === 0) { k.gone = true; continue; }
     const col = k.done ? '#FF7A6B' : k.counted ? '#36C9B0' : '#7198FF';
-    const s = Math.max(6, geo.R * 0.1);
+    const s = Math.max(7, geo.R * 0.075);
     html += `<g opacity="${fade.toFixed(2)}"><path d="M${p[0]} ${p[1] - s}L${p[0] + s} ${p[1]}L${p[0]} ${p[1] + s}L${p[0] - s} ${p[1]}Z" fill="${col}" stroke="#090B10" stroke-width="3"/>` +
       (k.d < ingress - 20 && W > 520 ? `<text x="${p[0]}" y="${p[1] - s - 12}" text-anchor="middle" font-family="Geist Mono, ui-monospace, monospace" font-size="13" fill="#96A2B3">${esc(k.c.tool)}</text>` : '') + '</g>';
   }
@@ -648,7 +647,7 @@ function drawSpark() {
   const pts = series.map((v, i) => [pad + i * (w - pad * 2) / (n - 1), h - pad - (v / max) * (h - pad * 2)]);
   const line = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('');
   const lastP = pts[n - 1];
-  spark.innerHTML = `<svg viewBox="0 0 ${w} ${h}"><path d="${line}L${lastP[0]} ${h}L${pts[0][0]} ${h}Z" fill="var(--teal)" opacity=".12"/><path d="${line}" fill="none" stroke="var(--teal)" stroke-width="2.5"/><circle cx="${lastP[0]}" cy="${lastP[1]}" r="4.5" fill="var(--teal)"/><text x="${lastP[0] - 10}" y="${Math.max(18, lastP[1] - 12)}" text-anchor="end" font-size="14" font-weight="600" fill="var(--ink)">${series[n - 1].toFixed(1)} / min</text></svg>`;
+  spark.innerHTML = `<svg viewBox="0 0 ${w} ${h}"><path d="${line}L${lastP[0]} ${h}L${pts[0][0]} ${h}Z" fill="var(--teal)" opacity=".12"/><path d="${line}" fill="none" stroke="var(--teal)" stroke-width="2.5"/><circle cx="${lastP[0]}" cy="${lastP[1]}" r="4.5" fill="var(--teal)"/><text x="${lastP[0] - 10}" y="${Math.max(18, lastP[1] - 12)}" text-anchor="end" font-size="14" font-weight="600" fill="var(--ink)">${series[n - 1].toFixed(1)} ${esc(T('perMin'))}</text></svg>`;
 }
 const ro2 = new ResizeObserver(drawSpark);
 ro2.observe(spark);
