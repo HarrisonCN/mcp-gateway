@@ -66,3 +66,6 @@ Independently witnessed signing time, durable trust, and request-level revocatio
 | Audit v2 and anchors | Experimental | Offline checkpoint verification exists; live writer, migration and external witness persistence are not yet integrated. |
 | Other transport/data | Planned | Redis, federation, ingress, A2A, external services and tenant encryption retain existing coverage. |
 | Production validation | Blocked | Dedicated 72-hour hardware soak, equivalent fixed-hardware measurements and independent external review remain open. |
+
+[Phase IV.1](security-trust-phase4.md) adds an optional local witnessed database for offline trust and audit verification;
+it does not alter this runtime connector's trust sources.

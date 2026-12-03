@@ -39,3 +39,6 @@ transactional provider-side key activation, are the next implementation steps.
 
 The [Phase III runtime notes](security-runtime-phase3.md) track policy integration into actual managed upstream
 connections, not into request-scoped tenancy or the distributed control plane.
+
+[Phase IV.1](security-trust-phase4.md) adds a bounded SQLite trust history whose current state must match an independently
+pinned signed receipt. The old file-based verification path is unchanged.

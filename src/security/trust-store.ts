@@ -66,15 +66,26 @@ function parseSnapshot(input: unknown) {
   return { data, keys };
 }
 
+/** Normalize a public-only snapshot before an independently witnessed digest is computed. */
+export function normalizeTrustSnapshot(input: unknown): TrustSnapshot {
+  const { data } = parseSnapshot(input);
+  data.keys.sort((a, b) => { const x = idOf(a), y = idOf(b); return x < y ? -1 : x > y ? 1 : 0; });
+  return data;
+}
+
 /** A local CAS adapter. Restart/replica rollback protection requires an independently maintained pin or store. */
 export class TrustStore {
   #state: ReturnType<typeof parseSnapshot>;
+  readonly #activatedAt = new Map<string, number>();
+  readonly #requireKnownActivation: boolean;
 
-  constructor(trusted: unknown, minimumRevision: number) {
+  constructor(trusted: unknown, minimumRevision: number, options: { requireKnownActivation?: boolean } = {}) {
     const floor = trustVersion.parse(minimumRevision);
     const state = parseSnapshot(trusted);
     if (state.data.revision < floor) throw new Error('Trust snapshot is below the trusted revision floor');
     this.#state = state;
+    this.#requireKnownActivation = options.requireKnownActivation === true;
+    for (const [id, key] of state.keys) if (key.status === 'active') this.#activatedAt.set(id, key.statusChangedAt);
   }
 
   get revision(): number { return this.#state.data.revision; }
@@ -96,13 +107,17 @@ export class TrustStore {
     for (const [id, entry] of next.keys) {
       if (!this.#state.keys.has(id) && entry.status !== 'pending') throw new Error('New public pins must enter as pending');
     }
+    for (const [id, key] of next.keys) {
+      if (key.status === 'active' && !this.#activatedAt.has(id)) this.#activatedAt.set(id, key.statusChangedAt);
+    }
     this.#state = next;
   }
 
   /** A retired key requires independent time evidence. Revoked or compromised keys never authenticate. */
   resolve(selector: KeySelector, now: number, independentlyObservedAt?: number): TrustDecision {
     if (!trustTime.safeParse(now).success) return { ok: false, reason: 'UntrustedSigningTime' };
-    const key = this.#state.keys.get(idOf(keySelector.parse(selector)));
+    const id = idOf(keySelector.parse(selector));
+    const key = this.#state.keys.get(id);
     if (!key) return { ok: false, reason: 'UnknownSigner' };
     if (key.status === 'compromised') return { ok: false, reason: 'CompromisedSigner' };
     if (key.status === 'revoked') return { ok: false, reason: 'RevokedSigner' };
@@ -110,6 +125,10 @@ export class TrustStore {
     const historicalOnly = key.status === 'retired' || key.status === 'expired' || now >= key.validUntil;
     if (historicalOnly && independentlyObservedAt === undefined) return { ok: false, reason: 'UntrustedSigningTime' };
     const at = independentlyObservedAt ?? now;
+    const activation = this.#activatedAt.get(id);
+    if (this.#requireKnownActivation && (activation === undefined || at < activation)) {
+      return { ok: false, reason: 'UntrustedSigningTime' };
+    }
     if (!trustTime.safeParse(at).success || at > now || at < key.validFrom || at >= key.validUntil ||
       ((key.status === 'retired' || key.status === 'expired') && at >= key.statusChangedAt)) {
       return { ok: false, reason: 'UntrustedSigningTime' };
