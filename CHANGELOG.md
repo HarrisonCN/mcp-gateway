@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the dashboard and developer portal. The default portal title is now "Sigilrail developer portal" when
   `portal.title` is not set. See [Renaming to Sigilrail](docs/migration/sigilrail.md).
 - The CLI is also installed as `sigilrail`. `mcp-gateway` keeps working as an alias.
+- The GitHub Pages demo now opens on a Sigilrail front page (`site/index.html`): what Sigilrail checks, a
+  step-by-step walk of sample calls through the six checks, the post-quantum status per layer, quick start and the
+  audit status. The demo dashboard moved to `dashboard/` on the same site; old links to a dashboard tab are sent on.
+- The dashboard and developer portal use the Sigilrail colours (Obsidian, Glacier Silver, Quantum Blue for actions,
+  Trust Teal for healthy and verified states) in both themes.
 - The npm package, container image, config file names, environment variables, metrics, Kubernetes resources and
   protocol identifiers keep their `mcp-gateway` names.
 
