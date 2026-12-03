@@ -69,7 +69,7 @@ export interface ServerTlsConfig {
 }
 
 export type FetchLike = typeof globalThis.fetch;
-type Upstream = { id: string; replicaOf?: string; url?: string; tls?: ServerTlsConfig; timeout?: number };
+type Upstream = { transport?: import('../utils/types.js').ServerTransport; id: string; replicaOf?: string; url?: string; tls?: ServerTlsConfig; timeout?: number };
 type Handshake = ReturnType<typeof inspectHandshake>;
 type TlsObservation = {
   origin: string;
@@ -77,6 +77,9 @@ type TlsObservation = {
   expiresAt: string;
   evidenceSource: 'live-upstream-tls';
   policyMode: ActivePqTlsPolicy['mode'];
+  policyFingerprint?: string;
+  tlsPolicyRevision?: number;
+  effectiveProfile?: NonNullable<ActivePqTlsPolicy['runtime']>['profile'];
   connectionId?: string;
   cipherSuite?: string;
   verifiedPeer?: { kind: 'hostname' | 'spiffe'; id: string };
@@ -251,7 +254,7 @@ export class MtlsManager {
   private transportPolicy(server: Upstream, url: URL): ActivePqTlsPolicy | undefined {
     const policy = this.pqPolicy?.(server);
     if (!encrypted(url)) {
-      if (policy?.mode === 'require' || server.tls) throw new Error(`TLS is required for upstream "${server.id}"`);
+      if (policy?.runtime || policy?.mode === 'require' || server.tls) throw new Error(`TLS is required for upstream "${server.id}"`);
       return undefined;
     }
     if (policy && !policy.groups) throw new Error(`No approved TLS groups are available for upstream "${server.id}"`);
@@ -276,10 +279,16 @@ export class MtlsManager {
       ...(policy ? { minVersion: 'TLSv1.3', ecdhCurve: policy.groups } : {}),
       rejectUnauthorized: true,
       checkServerIdentity: (_host, peer) => {
-        if (!tls.spiffeId) return checkServerIdentity(servername, peer);
+        const verifyExpectedPeer = (id: string) => {
+          const identities = policy?.runtime?.peerIdentities;
+          return identities && !identities.includes(id) ? new Error('Peer identity is outside the configured crypto policy') : undefined;
+        };
+        if (!tls.spiffeId) return checkServerIdentity(servername, peer) ?? verifyExpectedPeer(servername);
         const ids = spiffeIdsOf(peer);
         if (ids.length !== 1) return new Error(`peer certificate must carry exactly one SPIFFE ID (found ${ids.length})`);
         if (!spiffeMatches(tls.spiffeId, ids)) return new Error('peer SPIFFE ID does not match the configured identity');
+        const expected = verifyExpectedPeer(ids[0]!);
+        if (expected) return expected;
         if (recordPeer) this.peers.set(server.id, { spiffeIds: ids, at: new Date(this.now()).toISOString() });
         return undefined;
       },
@@ -307,7 +316,10 @@ export class MtlsManager {
       observedAt, expiresAt, binding,
       value: {
         origin: url.origin, at: new Date(observedAt).toISOString(), expiresAt: new Date(expiresAt).toISOString(),
-        evidenceSource: 'live-upstream-tls', policyMode: policy.mode, ...info,
+        evidenceSource: 'live-upstream-tls', policyMode: policy.mode,
+        ...(policy.runtime ? { policyFingerprint: policy.runtime.fingerprint, tlsPolicyRevision: policy.runtime.revision,
+          effectiveProfile: policy.runtime.profile } : {}),
+        ...info,
       },
     });
     if (this.observations.size > OBSERVATION_MAX) this.observations.delete(this.observations.keys().next().value!);
@@ -316,10 +328,26 @@ export class MtlsManager {
     }
   }
 
+  /** Local eligibility only. It never substitutes for a real connection observation. */
+  describeRuntimePolicy(server: Upstream) {
+    if (!server.url) return null;
+    try {
+      const url = new URL(server.url);
+      const policy = this.pqPolicy?.(server);
+      if (!policy?.runtime) return null;
+      const { peerIdentities: _allowedPeers, ...identity } = policy.runtime;
+      return { ...identity, state: encrypted(url) && policy.groups ? 'Configured' : 'Unsupported' };
+    } catch {
+      return { state: 'Rejected' };
+    }
+  }
+
   observation(server: Upstream): TlsObservation | undefined {
     const record = this.observations.get(server.id);
-    const policy = this.pqPolicy?.(server);
-    if (!server.url || !record || !policy) return undefined;
+    if (!server.url || !record) return undefined;
+    let policy: ActivePqTlsPolicy | undefined;
+    try { policy = this.pqPolicy?.(server); } catch { return undefined; }
+    if (!policy) return undefined;
     const now = this.now();
     if (now < record.observedAt || now >= record.expiresAt) {
       this.observations.delete(server.id);

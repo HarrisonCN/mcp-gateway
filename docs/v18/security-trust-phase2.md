@@ -36,3 +36,6 @@ records are prerequisites for claiming more.
 
 Routing a trusted policy snapshot into actual connection creation, then adding a durable public pin provider and
 transactional provider-side key activation, are the next implementation steps.
+
+The [Phase III runtime notes](security-runtime-phase3.md) track policy integration into actual managed upstream
+connections, not into request-scoped tenancy or the distributed control plane.

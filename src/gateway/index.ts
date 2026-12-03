@@ -65,7 +65,8 @@ import { membershipsOf, resolveTenant } from '../auth/tenants.js';
 import { Catalog, InstalledServers, buildServerConfig, type InstallRequest } from '../catalog/index.js';
 import { ChainService } from '../orchestration/service.js';
 import { MtlsManager } from '../security/mtls.js';
-import { compilePqTls, type PqTlsSettings } from '../security/pq-transport.js';
+import type { PqTlsSettings } from '../security/pq-transport.js';
+import { compileRuntimeUpstreamPolicy } from '../security/runtime-upstream-policy.js';
 import { PqTlsSchema } from '../features/schemas/pq-tls.js';
 import { CostLedger, costsRouter } from '../costs/index.js';
 import { PluginHost, type GatewayPlugin, type PluginSource } from '../plugins/index.js';
@@ -111,13 +112,13 @@ export const DEFAULT_RESTART_AFTER = 3;
 
 function pqTlsSettings(config: GatewayConfig): PqTlsSettings | undefined {
   const p = config.postQuantumTls && PqTlsSchema.parse(config.postQuantumTls);
-  return p?.mode === 'off' ? undefined : p;
+  return p?.mode === 'off' && !p.runtimePolicy ? undefined : p;
 }
 
-function upstreamTlsFor(config: GatewayConfig, pq = pqTlsSettings(config)): MtlsManager {
+function upstreamTlsFor(config: GatewayConfig, pq = pqTlsSettings(config), tlsRevision = 0): MtlsManager {
   const mtls = frozenCopy(config.mtls);
   const base = config.configDir ?? process.cwd();
-  return new MtlsManager(() => mtls, () => base, Date.now, compilePqTls(pq));
+  return new MtlsManager(() => mtls, () => base, Date.now, compileRuntimeUpstreamPolicy(pq, tlsRevision));
 }
 
 export class Gateway {
@@ -1164,7 +1165,7 @@ export class Gateway {
       const tlsChanged = !same(pqTlsSettings(this.config), pq) || !same(this.config.mtls, next.mtls) || configDir !== this.config.configDir;
       const previousSecurity = this.upstreamSecurity;
       const nextSecurity = tlsChanged
-        ? { tlsRevision: previousSecurity.tlsRevision + 1, upstreamTls: upstreamTlsFor({ ...next, configDir }, pq) }
+        ? { tlsRevision: previousSecurity.tlsRevision + 1, upstreamTls: upstreamTlsFor({ ...next, configDir }, pq, previousSecurity.tlsRevision + 1) }
         : previousSecurity;
       const key = (s: McpServerConfig) => JSON.stringify(s);
       const current = new Map(expandReplicas(this.withInstalled(this.config.servers)).filter((s) => s.enabled !== false).map((s) => [s.id, s]));

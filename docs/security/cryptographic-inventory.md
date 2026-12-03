@@ -64,3 +64,11 @@ advisories at each security milestone.
 rg -n 'node:crypto|from .crypto|crypto\.subtle|createCipheriv|createHmac|randomBytes|randomUUID|jwtVerify' src clients
 rg -n 'tlsConnect|node:tls|new WebSocket|\bfetch\(|createRemoteJWKSet|requirePostQuantum|cosign' src clients .github
 ```
+
+## Runtime upstream policy (Phase III)
+
+The optional `features.pqTls.runtimePolicy` binds the allowed TLS groups and peer identity to the registered
+MCP upstream and transport. A stricter applicable rule never widens the legacy group's allowlist. Plaintext,
+unknown negotiation evidence, and conflicts cannot satisfy a configured runtime policy. OpenSSL is the only
+provider at this connection boundary. This does not claim independent trust for Redis, ingress, Federation,
+A2A or any scope not enforced by this adapter. See [runtime coverage](../v18/security-runtime-phase3.md).
