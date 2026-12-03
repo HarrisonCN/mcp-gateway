@@ -863,11 +863,101 @@ pluginCmd
 // ─── post-quantum keys (10.8, EXPERIMENTAL) ──────────────────────────────────
 
 const pqCmd = program.command('pq').description('Post-quantum (ML-DSA) hybrid keys — EXPERIMENTAL');
+interface DurableTrustCliOptions {
+  db: string;
+  domain: string;
+  storeId: string;
+  witnessId: string;
+  witnessKey: string;
+  witnessKeySha256: string;
+  receipt: string;
+  receiptSha256: string;
+  json?: boolean;
+  bootstrap?: boolean;
+}
+
+const durableTrustOptions = (cmd: Command) => cmd
+  .requiredOption('--db <file>', 'Local durable trust database')
+  .requiredOption('--domain <id>', 'Expected trust domain')
+  .requiredOption('--store-id <id>', 'Expected trust store identity')
+  .requiredOption('--witness-id <id>', 'Expected independent witness identity')
+  .requiredOption('--witness-key <file>', 'Witness Ed25519 public key JSON with exactly an ed25519 field')
+  .requiredOption('--witness-key-sha256 <hex>', 'Expected witness key file SHA-256 from an independent channel')
+  .requiredOption('--receipt <file>', 'Independently obtained witness receipt JSON')
+  .requiredOption('--receipt-sha256 <hex>', 'Expected current receipt SHA-256 from an independent channel')
+  .option('--json', 'Print result metadata as JSON');
+
+async function loadDurableTrustCliInputs(opts: DurableTrustCliOptions) {
+  if (![opts.db, opts.domain, opts.storeId, opts.witnessId, opts.witnessKey, opts.receipt].every((v) => typeof v === 'string' && v.trim()) ||
+      ![opts.witnessKeySha256, opts.receiptSha256].every((v) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v))) {
+    throw new Error('Missing independently pinned trust data');
+  }
+  const { readBoundedJson } = await import('./security/trusted-input.js');
+  const { ed25519PublicKey } = await import('./security/pq.js');
+  const key = readBoundedJson(opts.witnessKey, 4096, opts.witnessKeySha256);
+  if (!key || typeof key !== 'object' || Array.isArray(key) || Object.keys(key).length !== 1 || !Object.hasOwn(key, 'ed25519')) {
+    throw new Error('Invalid public witness key');
+  }
+  const { ed25519 } = key as { ed25519: unknown };
+  if (typeof ed25519 !== 'string' || !/^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+-----END PUBLIC KEY-----\r?\n?$/.test(ed25519)) {
+    throw new Error('Invalid public witness key');
+  }
+  const publicKey = ed25519PublicKey(ed25519).export({ type: 'spki', format: 'pem' }).toString();
+  const authority = { domain: opts.domain, storeId: opts.storeId, witnessId: opts.witnessId, publicKey };
+  const receipt = readBoundedJson(opts.receipt, 64 * 1024, opts.receiptSha256);
+  return { authority, receipt, readBoundedJson };
+}
+
+async function durableTrustCli(opts: DurableTrustCliOptions, snapshotFile?: string): Promise<void> {
+  try {
+    const { authority, receipt, readBoundedJson } = await loadDurableTrustCliInputs(opts);
+    const { inspectDurableTrust, applyDurableTrust } = await import('./security/durable-trust.js');
+    const { revision, snapshotDigest, witnessId } = snapshotFile === undefined
+      ? inspectDurableTrust(opts.db, authority, receipt)
+      : applyDurableTrust(opts.db, authority, readBoundedJson(snapshotFile, 10 * 1024 * 1024), receipt, opts.bootstrap === true);
+    if (opts.json) console.log(JSON.stringify({ ok: true, revision, snapshotDigest, witnessId }));
+    else console.log(`Trust revision ${revision} ${snapshotFile === undefined ? 'verified' : 'applied'}; snapshot SHA-256 ${snapshotDigest}`);
+  } catch {
+    // Do not echo arbitrary JSON, filesystem paths, key bytes, or digest pins on failure.
+    if (opts.json) console.log(JSON.stringify({ ok: false, problem: 'TrustRejected' }));
+    else logger.error('Cannot accept durable trust: invalid input, unreadable store, or independently pinned witness verification failed');
+    process.exitCode = 1;
+  }
+}
+
+const pqTrustCmd = pqCmd.command('trust').description('Operate a local, externally witnessed public trust store');
+pqTrustCmd.command('digest <snapshot>').description('Compute the canonical digest of a bounded public trust snapshot')
+  .option('--json', 'Print result metadata as JSON')
+  .action(async (file: string, opts) => {
+    try {
+      const { readBoundedJson } = await import('./security/trusted-input.js');
+      const { durableTrustDigest } = await import('./security/durable-trust.js');
+      const snapshotDigest = durableTrustDigest(readBoundedJson(file, 10 * 1024 * 1024));
+      console.log(opts.json ? JSON.stringify({ ok: true, snapshotDigest }) : snapshotDigest);
+    } catch {
+      if (opts.json) console.log(JSON.stringify({ ok: false, problem: 'TrustRejected' }));
+      else logger.error('Cannot digest an invalid public trust snapshot');
+      process.exitCode = 1;
+    }
+  });
+durableTrustOptions(pqTrustCmd.command('apply <snapshot>').description('Import an independently witnessed public snapshot'))
+  .option('--bootstrap', 'Explicitly allow the first revision in a new trust store')
+  .action((snapshot: string, opts: DurableTrustCliOptions) => durableTrustCli(opts, snapshot));
+durableTrustOptions(pqTrustCmd.command('verify').description('Verify the local store against the independently pinned current receipt'))
+  .action((opts: DurableTrustCliOptions) => durableTrustCli(opts));
+
 pqCmd.command('audit').description('Offline post-quantum audit operations')
   .command('verify <checkpoints>')
   .description('Verify v2 checkpoints against independently pinned public trust and optional anchors')
-  .requiredOption('--trust <file>', 'Trusted public snapshot JSON')
-  .requiredOption('--trust-sha256 <hex>', 'Expected SHA-256 from an independent channel')
+  .option('--trust <file>', 'Trusted public snapshot JSON')
+  .option('--trust-sha256 <hex>', 'Expected SHA-256 from an independent channel')
+  .option('--trust-db <file>', 'Use a locally witnessed durable trust database instead of --trust')
+  .option('--store-id <id>', 'Expected durable trust store identity')
+  .option('--witness-id <id>', 'Expected independent witness identity')
+  .option('--witness-key <file>', 'Pinned Ed25519 witness public key JSON')
+  .option('--witness-key-sha256 <hex>', 'Expected witness key file SHA-256 from an independent channel')
+  .option('--receipt <file>', 'Independently obtained current witness receipt')
+  .option('--receipt-sha256 <hex>', 'Expected current receipt SHA-256 from an independent channel')
   .requiredOption('--stream <id>', 'Expected stream')
   .requiredOption('--instance <id>', 'Expected gateway instance')
   .requiredOption('--domain <id>', 'Expected trust domain')
@@ -883,7 +973,19 @@ pqCmd.command('audit').description('Offline post-quantum audit operations')
     const { verifyCheckpointsV2 } = await import('./security/audit-checkpoints.js');
     try {
       if ((opts.anchors === undefined) !== (opts.anchorsSha256 === undefined)) throw new Error('Provide both anchor options together');
-      const trust = new TrustStore(readBoundedJson(opts.trust, 10 * 1024 * 1024, opts.trustSha256), 1);
+      let trust: InstanceType<typeof TrustStore>;
+      if (opts.trustDb !== undefined) {
+        if (opts.trust !== undefined || opts.trustSha256 !== undefined) throw new Error('Choose exactly one trust source');
+        const { authority, receipt } = await loadDurableTrustCliInputs({ ...opts, db: opts.trustDb });
+        const { inspectDurableTrust } = await import('./security/durable-trust.js');
+        trust = inspectDurableTrust(opts.trustDb, authority, receipt).store;
+      } else {
+        if (!opts.trust || typeof opts.trustSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(opts.trustSha256) ||
+          [opts.storeId, opts.witnessId, opts.witnessKey, opts.witnessKeySha256, opts.receipt, opts.receiptSha256].some((v) => v !== undefined)) {
+          throw new Error('Choose exactly one independently pinned trust source');
+        }
+        trust = new TrustStore(readBoundedJson(opts.trust, 10 * 1024 * 1024, opts.trustSha256), 1);
+      }
       const result = verifyCheckpointsV2(readBoundedJson(file, 2 * 1024 * 1024), trust, {
         stream: opts.stream, instance: opts.instance, domain: opts.domain, subject: opts.subject, tenant: opts.tenant ?? null,
       }, {

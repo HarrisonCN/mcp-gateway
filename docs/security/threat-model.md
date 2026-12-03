@@ -252,3 +252,11 @@ are diagnostics, not a way to authorize a different socket. Replicas inherit the
 candidate handshake leaves previously committed TLS sessions and policy intact. Current scope is global/upstream/
 transport only: key revocation across gateways and policy re-checks tied to individual callers are not implemented.
 See the [runtime coverage matrix](../v18/security-runtime-phase3.md).
+
+## Durable trust recovery (Phase IV.1)
+
+A locally restored database is untrusted until its complete bounded history and newest receipt match the
+operator's independent current receipt. Replaying a valid old receipt together with its own restored pin cannot
+establish freshness; the operator must keep current trust authority outside the restore boundary. A local
+SQLite transaction does not coordinate with or give consensus to external witnesses or gateway replicas.
+See [durable trust](../v18/security-trust-phase4.md).

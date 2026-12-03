@@ -72,3 +72,10 @@ MCP upstream and transport. A stricter applicable rule never widens the legacy g
 unknown negotiation evidence, and conflicts cannot satisfy a configured runtime policy. OpenSSL is the only
 provider at this connection boundary. This does not claim independent trust for Redis, ingress, Federation,
 A2A or any scope not enforced by this adapter. See [runtime coverage](../v18/security-runtime-phase3.md).
+
+## Local durable trust witness (Phase IV.1)
+
+The bounded SQLite public trust history uses SHA-256 snapshot pins and separately pinned Ed25519 witness receipts.
+The witness key and current receipt pin must come from outside the DB's recovery boundary. This local offline path
+adds no operational gateway signer or distributed revocation and does not claim PQ authentication of the witness.
+See [operator requirements and limits](../v18/security-trust-phase4.md).
