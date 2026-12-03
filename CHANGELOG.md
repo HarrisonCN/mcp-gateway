@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pq keygen` creates private and public key files exclusively.
 - Require both signatures for artifacts under `pluginTrust.requirePostQuantum` and use the configured signer
   for new audit checkpoints when the key selection changes.
+- Use a single-pass parser for upstream environment placeholders.
 
 See the [post-quantum security foundation](docs/v18/security-foundation.md) for migration details.
 

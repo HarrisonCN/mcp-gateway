@@ -4,6 +4,7 @@ import { McpProxy, defaultChannelFactory, ERR_CANCELLED, ERR_TIMEOUT } from '../
 import type { McpServerConfig } from '../src/utils/types.js';
 import { logger } from '../src/utils/logger.js';
 import { SseParser, type SseEvent } from '../src/transport/sse-parser.js';
+import { expandEnv } from '../src/transport/channel.js';
 import {
   startSseServer,
   startStreamableHttpServer,
@@ -46,6 +47,21 @@ const remoteTransports = {
   'streamable-http': startStreamableHttpServer,
   websocket: startWebSocketServer,
 };
+
+describe('upstream environment interpolation', () => {
+  it('expands adjacent references and preserves empty and incomplete placeholders', () => {
+    const previous = process.env.MGW_TRANSPORT_TEST_VALUE;
+    process.env.MGW_TRANSPORT_TEST_VALUE = 'value';
+    try {
+      expect(expandEnv('${MGW_TRANSPORT_TEST_VALUE}${MGW_TRANSPORT_TEST_VALUE}')).toBe('valuevalue');
+      expect(expandEnv('prefix/${}/${MGW_TRANSPORT_TEST_VALUE}/${unfinished')).toBe('prefix/${}/value/${unfinished');
+      expect(expandEnv('plain text')).toBe('plain text');
+    } finally {
+      if (previous === undefined) delete process.env.MGW_TRANSPORT_TEST_VALUE;
+      else process.env.MGW_TRANSPORT_TEST_VALUE = previous;
+    }
+  });
+});
 
 describe.each(['stdio', 'sse', 'streamable-http', 'websocket'] as const)('%s request queue', (transport) => {
   it.each(['abort', 'timeout'] as const)('admits the next call immediately after a queued %s', async (reason) => {
