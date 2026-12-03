@@ -14,7 +14,7 @@ version = (findProperty("releaseVersion") as String?) ?: "2.0.0"
 
 dependencies {
     api("com.squareup.okhttp3:okhttp:4.12.1")
-    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
 
     testImplementation(kotlin("test"))
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.1")
