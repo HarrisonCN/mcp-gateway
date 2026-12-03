@@ -260,3 +260,6 @@ operator's independent current receipt. Replaying a valid old receipt together w
 establish freshness; the operator must keep current trust authority outside the restore boundary. A local
 SQLite transaction does not coordinate with or give consensus to external witnesses or gateway replicas.
 See [durable trust](../v18/security-trust-phase4.md).
+
+[Phase V hardening](../v18/security-fabric-phase5.md) checks sidecar paths and canonical stored rows.
+Filesystem ownership and trusted ancestors remain deployment assumptions; these checks do not isolate the store from other processes with the same operator UID.

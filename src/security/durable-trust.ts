@@ -21,6 +21,13 @@ function openDb(path: string): SqliteDatabase {
   return new sqlite.DatabaseSync(path);
 }
 
+function requireRollbackJournal(db: SqliteDatabase): void {
+  // Query only: do not change journal mode or checkpoint a restored WAL.
+  if (db.prepare('PRAGMA journal_mode').all()[0]?.journal_mode !== 'delete') {
+    throw new Error('Unexpected SQLite journal mode');
+  }
+}
+
 function checkSchema(db: SqliteDatabase): void {
   // Untrusted restored DBs must not supply triggers, alternate schemas, views or virtual tables.
   const entries = db.prepare('SELECT type, name, CASE WHEN length(sql) <= 512 THEN sql END AS sql FROM sqlite_schema LIMIT 2').all();
@@ -84,9 +91,20 @@ function databasePath(path: string, create: boolean): string {
   if (realpathSync(directory) !== directory || !st.isDirectory() || st.uid !== process.getuid() || (st.mode & 0o077)) {
     throw new Error('Trust directory must be canonical, owned by this user and private (0700)');
   }
+  // A real hot rollback journal is needed for crash recovery. Never clean up or follow
+  // unexpected sidecar paths on the caller's behalf. This assumes trusted path owners,
+  // as SQLite will reopen paths internally and does not take a prevalidated descriptor.
+  const journal = lstatSync(target + '-journal', { throwIfNoEntry: false });
+  if (journal && (create || !journal.isFile() || journal.nlink !== 1 ||
+      journal.uid !== st.uid || (journal.mode & 0o077))) {
+    throw new Error('Trust rollback journal must be a private regular file owned by this user');
+  }
+  for (const suffix of ['-wal', '-shm']) {
+    if (lstatSync(target + suffix, { throwIfNoEntry: false })) throw new Error('Unexpected SQLite WAL sidecar');
+  }
   if (create) closeSync(openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600));
   const file = lstatSync(target);
-  if (!file.isFile() || file.nlink !== 1 || file.uid !== process.getuid() || (file.mode & 0o077)) {
+  if (!file.isFile() || file.nlink !== 1 || file.uid !== st.uid || (file.mode & 0o077)) {
     throw new Error('Trust database must be a private regular file owned by this user (0600)');
   }
   return target;
@@ -104,11 +122,17 @@ function readHistory(db: SqliteDatabase, authority: TrustWitnessPin, now: number
   const rows = statement.iterate(MAX_SNAPSHOT, MAX_RECEIPT, MAX_REVISIONS + 1);
   for (const row of rows) {
     if (typeof row.snapshot !== 'string' || typeof row.receipt !== 'string') throw new Error('Invalid bounded trust history row');
+    const total = (history?.bytes ?? 0) + Buffer.byteLength(row.snapshot) + Buffer.byteLength(row.receipt);
+    if (total > MAX_HISTORY_BYTES) throw new Error('Trust history capacity reached');
     const receipt = verifyTrustReceipt(JSON.parse(row.receipt), authority, now);
     if (receipt.payload.revision !== row.revision || receipt.payload.revision > MAX_REVISIONS) throw new Error('Invalid trust history revision');
-    const { snapshot, bytes } = bindSnapshot(JSON.parse(row.snapshot), receipt);
-    const total = (history?.bytes ?? 0) + bytes + Buffer.byteLength(row.receipt);
-    if (total > MAX_HISTORY_BYTES) throw new Error('Trust history capacity reached');
+    // The writer stores canonical UTF-8. Authenticate those bytes before interpreting
+    // the snapshot, not an alternative JSON encoding after parsing/normalization.
+    if (row.receipt !== canonical(receipt) || digest(row.snapshot) !== receipt.payload.snapshotDigest) {
+      throw new Error('Trust history row is not in its authenticated canonical form');
+    }
+    const { snapshot, body } = bindSnapshot(JSON.parse(row.snapshot), receipt);
+    if (body !== row.snapshot) throw new Error('Trust history row is not normalized');
     if (!history) {
       if (receipt.payload.revision !== 1) throw new Error('Trust history is missing its witnessed genesis');
       history = { store: new TrustStore(snapshot, 1, { requireKnownActivation: true }), receipt, snapshot, bytes: total };
@@ -130,7 +154,9 @@ export function inspectDurableTrust(path: string, authority: TrustWitnessPin, in
   const expected = verifyTrustReceipt(inputReceipt, authority, now);
   const db = openDb(databasePath(path, false));
   try {
-    db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=1000; BEGIN');
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=1000');
+    requireRollbackJournal(db);
+    db.exec('PRAGMA query_only=ON; BEGIN');
     const current = readHistory(db, authority, now);
     if (!current || canonical(current.receipt) !== canonical(expected)) throw new Error('Database does not match the independently pinned current receipt');
     db.exec('COMMIT');
@@ -149,7 +175,7 @@ export function applyDurableTrust(path: string, authority: TrustWitnessPin, inpu
   const db = openDb(databasePath(path, bootstrap));
   try {
     db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=1000; PRAGMA synchronous=FULL');
-    if (db.prepare('PRAGMA journal_mode').all()[0]?.journal_mode !== 'delete') throw new Error('Unexpected SQLite journal mode');
+    requireRollbackJournal(db);
     db.exec('BEGIN IMMEDIATE');
     if (bootstrap) db.exec(HISTORY_DDL);
     const previous = readHistory(db, authority, now);
