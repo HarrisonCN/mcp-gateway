@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * mcp-gateway CLI
+ * Sigilrail CLI (installed as `sigilrail` and as the compatible `mcp-gateway` alias)
  */
 
 import 'dotenv/config';
@@ -33,9 +33,13 @@ const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
 
 const program = new Command();
 
+// Sigilrail is the project's new name. The CLI answers to both `sigilrail`
+// and the original `mcp-gateway` command, which stays as a compatible alias.
+const invokedAs = /(?:^|[\\/])sigilrail(?:\.[cm]?js)?$/.test(process.argv[1] ?? '') ? 'sigilrail' : 'mcp-gateway';
+
 program
-  .name('mcp-gateway')
-  .description('A lightweight gateway for managing multiple MCP servers')
+  .name(invokedAs)
+  .description('Sigilrail (formerly mcp-gateway): the security gateway for AI agents, MCP and A2A')
   .version(VERSION);
 
 // ─── start ────────────────────────────────────────────────────────────────────
