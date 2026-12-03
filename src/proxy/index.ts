@@ -226,6 +226,7 @@ interface Session {
 export interface ConnectOptions {
   /** Identity of the registered config (default: the config itself). */
   key?: string;
+  upstreamTls?: ChannelOptions['upstreamTls'];
   /** Checked (under the server's connect lock) before the new session replaces the current one; false → abort. */
   guard?: () => boolean;
 }
@@ -254,7 +255,6 @@ export interface ProxyOptions {
   channelFactory?: ChannelFactory;
   /** 12.0: stdio isolation settings read at spawn time (`security.stdioEnvPassthrough`, config directory). */
   stdio?: () => { envPassthrough?: string[]; baseDir?: string };
-  upstreamTls?: ChannelOptions['upstreamTls'];
 }
 
 /** Client capabilities the gateway announces upstream for the relayed features. */
@@ -306,10 +306,8 @@ export class McpProxy extends EventEmitter {
     this.killGraceMs = options.killGraceMs ?? 2_000;
     this.channelFactory = options.channelFactory ?? defaultChannelFactory;
     this.stdioOptions = options.stdio;
-    this.upstreamTls = options.upstreamTls;
   }
   private readonly stdioOptions?: () => { envPassthrough?: string[]; baseDir?: string };
-  private readonly upstreamTls?: ChannelOptions['upstreamTls'];
 
   private getSpawnLock(serverId: string): Mutex {
     let lock = this.spawnLocks.get(serverId);
@@ -330,7 +328,7 @@ export class McpProxy extends EventEmitter {
       if (this.sessions.has(config.id)) {
         await this._disconnectUnlocked(config.id);
       }
-      const session = this._newSession(config, opts.key);
+      const session = this._newSession(config, opts);
       try {
         await this._open(session);
       } catch (err) {
@@ -356,9 +354,13 @@ export class McpProxy extends EventEmitter {
     });
   }
 
-  private _newSession(config: McpServerConfig, key?: string): Session {
+  private _newSession(config: McpServerConfig, optionsForSession: Pick<ConnectOptions, 'key' | 'upstreamTls'>): Session {
     const timeout = config.timeout ?? DEFAULT_TIMEOUT_MS;
-    const options: ChannelOptions = { connectTimeoutMs: timeout, killGraceMs: this.killGraceMs, upstreamTls: this.upstreamTls, ...(this.stdioOptions?.() ?? {}) };
+    const options: ChannelOptions = {
+      connectTimeoutMs: timeout, killGraceMs: this.killGraceMs,
+      upstreamTls: optionsForSession.upstreamTls,
+      ...(this.stdioOptions?.() ?? {}),
+    };
     const channel = this.channelFactory(config, options);
     const session: Session = {
       config,
@@ -369,7 +371,7 @@ export class McpProxy extends EventEmitter {
       catalog: { resources: [], resourceTemplates: [], prompts: [] },
       progress: new Map(),
       callers: [],
-      key: key ?? JSON.stringify(config),
+      key: optionsForSession.key ?? JSON.stringify(config),
       active: 0,
     };
     channel.onmessage = (msg) => this._onMessage(session, msg);
@@ -388,8 +390,8 @@ export class McpProxy extends EventEmitter {
    * Prepare: open and hand-shake a session for `config` aside. The current session of the id (if any) keeps serving;
    * nothing routes to the prepared one until {@link install}. Throws when it cannot be opened (nothing is left behind).
    */
-  async prepare(config: McpServerConfig, opts: { key?: string } = {}): Promise<PreparedSession> {
-    const session = this._newSession(config, opts.key);
+  async prepare(config: McpServerConfig, opts: Pick<ConnectOptions, 'key' | 'upstreamTls'> = {}): Promise<PreparedSession> {
+    const session = this._newSession(config, opts);
     try {
       await this._open(session);
       const tools = await this._handshake(session);

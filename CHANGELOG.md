@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Enforce configured upstream PQ TLS and mTLS per gateway instance, including WSS and configured replicas.
   Verify TLS 1.3 key agreement, endpoint identity and leaf certificate policy before sending MCP traffic.
-  The operator API reports observed handshakes and authenticated probes.
+  The operator API reports observed handshakes and authenticated probes. Hot reload prepares new sessions
+  under the candidate TLS policy and keeps existing calls pinned to their previous policy.
 - Qualify the native ML-DSA provider per parameter set, support native-only gateway identity and bind signed
   documents to their key ID, algorithm, subject and validity window. `pq verify` checks an independent pin.
   `pq keygen` creates private and public key files exclusively.

@@ -1469,7 +1469,8 @@ servers:
 ```
 
 A rotated certificate replaces the connection pool (new connections use it); a key that does not match its certificate
-is rejected and the current identity kept. Changes to global mTLS settings require a restart.
+is rejected and the current identity kept. A hot reload of global mTLS settings prepares new remote sessions
+before publishing the configuration.
 Inspect the current state at `GET /api/v1/mtls`. Configure hybrid TLS and leaf policy with
 [`features.pqTls`](guides/pq-tls.md).
 

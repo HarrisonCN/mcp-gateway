@@ -45,10 +45,12 @@ certificate and must enforce that requirement on its side.
 
 Managed TLS pools are isolated by gateway instance, upstream id, origin, and policy. Established connections can
 be reused. TLS session resumption is disabled on new managed connections. Managed HTTP requests reject redirects,
-including the initial legacy SSE request. Point the configured URL to the final endpoint. PQ TLS and global mTLS
-policy changes require a gateway restart. The gateway rejects a hot apply that would change those policies.
-Periodic mTLS file rotation still refreshes TLS material for new connections. Reconnect long-lived WebSockets
-when an immediate certificate rollover is required.
+including the initial legacy SSE request. Point the configured URL to the final endpoint. A hot reload of PQ TLS
+or global mTLS settings prepares new remote sessions before publishing the policy. If an existing connected
+upstream cannot satisfy the candidate policy, the reload rejects it and retains the last committed policy and
+sessions. Calls that started before a successful reload finish with their pinned policy. Periodic mTLS file
+rotation refreshes TLS material for new connections. Reconnect long-lived WebSockets when an immediate
+certificate rollover is required.
 
 ## Operator evidence
 

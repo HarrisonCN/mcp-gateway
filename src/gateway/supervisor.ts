@@ -20,6 +20,7 @@ import { SupersededError, type McpProxy, type PreparedSession } from '../proxy/i
 import { serverKey } from './generation.js';
 import type { ServerRegistry } from '../registry/index.js';
 import { logger } from '../utils/logger.js';
+import type { ChannelOptions } from '../transport/channel.js';
 
 export const DEFAULT_RECONNECT: ReconnectConfig = {
   enabled: true,
@@ -55,10 +56,16 @@ export function computeBackoff(attempt: number, cfg: ReconnectConfig, random: ()
 
 interface Entry {
   config: McpServerConfig;
+  security?: SessionSecurity;
   policy: ReconnectConfig;
   gen: number;
   timer?: NodeJS.Timeout;
   state: ReconnectState;
+}
+
+export interface SessionSecurity {
+  tlsRevision: number;
+  upstreamTls: NonNullable<ChannelOptions['upstreamTls']>;
 }
 
 export interface SupervisorOptions {
@@ -67,11 +74,13 @@ export interface SupervisorOptions {
   random?: () => number;
   /** Turns the registered config into the one to connect with (3.5: resolves `secret://` references). */
   prepare?: (config: McpServerConfig) => Promise<McpServerConfig>;
+  security?: () => SessionSecurity;
 }
 
 export class ServerSupervisor {
   private readonly entries = new Map<string, Entry>();
   private readonly prepare?: (config: McpServerConfig) => Promise<McpServerConfig>;
+  private readonly security?: () => SessionSecurity;
   private reconnectDefaults?: Partial<ReconnectConfig>;
   private readonly random: () => number;
   private stopped = false;
@@ -97,6 +106,7 @@ export class ServerSupervisor {
     this.reconnectDefaults = options.reconnect;
     this.random = options.random ?? Math.random;
     this.prepare = options.prepare;
+    this.security = options.security;
     proxy.on('disconnected', this.onDisconnected);
     proxy.on('tools-changed', this.onToolsChanged);
     proxy.on('catalog-changed', this.onCatalogChanged);
@@ -109,12 +119,13 @@ export class ServerSupervisor {
   }
 
   /** Connect (or reconnect with a new config) now. Resolves true on success. */
-  async connect(config: McpServerConfig): Promise<boolean> {
+  async connect(config: McpServerConfig, security = this.security?.()): Promise<boolean> {
     if (this.stopped) return false;
     const prev = this.entries.get(config.id);
     if (prev?.timer) clearTimeout(prev.timer);
     const entry: Entry = {
       config,
+      security,
       policy: resolveReconnect(this.reconnectDefaults, config.reconnect),
       gen: (prev?.gen ?? 0) + 1,
       state: { state: 'connecting', attempt: 0, reconnects: prev?.state.reconnects ?? 0 },
@@ -128,20 +139,21 @@ export class ServerSupervisor {
    * 13.2.0 hot reload Prepare: resolve `config`'s secrets and open a session for it aside (the current session keeps
    * serving). Throws when it cannot be opened.
    */
-  async prepareSession(config: McpServerConfig): Promise<PreparedSession> {
+  async prepareSession(config: McpServerConfig, security = this.security?.()): Promise<PreparedSession> {
     const resolved = this.prepare ? await this.prepare(config) : config;
-    return this.proxy.prepare(resolved, { key: serverKey(config) });
+    return this.proxy.prepare(resolved, { key: serverKey(config, security?.tlsRevision), upstreamTls: security?.upstreamTls });
   }
 
   /**
    * 13.2.0 hot reload Commit: manage `config` from now on with the session that was prepared and installed for it
    * (supersedes any pending or in-flight reconnect of the previous config) and publish its tools and health.
    */
-  adopt(config: McpServerConfig, prepared: Pick<PreparedSession, 'tools' | 'catalog'>): void {
+  adopt(config: McpServerConfig, prepared: Pick<PreparedSession, 'tools' | 'catalog'>, security = this.security?.()): void {
     const prev = this.entries.get(config.id);
     if (prev?.timer) clearTimeout(prev.timer);
     const entry: Entry = {
       config,
+      security,
       policy: resolveReconnect(this.reconnectDefaults, config.reconnect),
       gen: (prev?.gen ?? 0) + 1,
       state: { state: 'idle', attempt: 0, reconnects: prev?.state.reconnects ?? 0 },
@@ -191,7 +203,7 @@ export class ServerSupervisor {
   }
 
   private async attempt(entry: Entry, gen: number, isReconnect: boolean): Promise<boolean> {
-    const { config } = entry;
+    const { config, security } = entry;
     entry.state.state = 'connecting';
     entry.state.nextAttemptAt = undefined;
     this.publish(entry);
@@ -200,7 +212,10 @@ export class ServerSupervisor {
       if (!this.current(entry, gen)) return false; // superseded by reload/removal
       // 13.2.0: the guard is re-checked under the proxy's connect lock, so a late reconnect of an old config can never
       // replace a session a hot reload installed meanwhile.
-      const tools = await this.proxy.connect(resolved, { key: serverKey(config), guard: () => this.current(entry, gen) });
+      const tools = await this.proxy.connect(resolved, {
+        key: serverKey(config, security?.tlsRevision), upstreamTls: security?.upstreamTls,
+        guard: () => this.current(entry, gen),
+      });
       if (!this.current(entry, gen)) return false; // superseded by reload/removal
       // A loss just after the handshake already scheduled the retry. Keep its health and backoff.
       if (!this.proxy.isConnected(config.id)) return false;

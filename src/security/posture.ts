@@ -64,7 +64,7 @@ export function experimentalFeatureWarnings(config: GatewayConfig): SecurityWarn
       id: 'experimental-pq-tls',
       level: 'info',
       message:
-        'features.pqTls is EXPERIMENTAL. Configured MCP upstreams enforce the TLS group and peer certificate policy on HTTPS and WSS. ' +
+        'features.postQuantumTls is EXPERIMENTAL. Configured MCP upstreams enforce the TLS group and peer certificate policy on HTTPS and WSS. ' +
         'The operator API reports runtime support, live handshake observations and authenticated probes. Inbound TLS evidence is Unknown.',
     });
   }

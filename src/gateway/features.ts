@@ -22,7 +22,7 @@ export interface FeatureContext {
   config: () => GatewayConfig;
   tools: () => ToolInfo[];
   /** Gateway-owned upstream TLS diagnostics. */
-  upstreamTls?: Pick<import('../security/mtls.js').MtlsManager, 'observation' | 'probeFor'>;
+  upstreamTls?: () => { config: GatewayConfig; manager: Pick<import('../security/mtls.js').MtlsManager, 'observation' | 'probeFor'> };
   upstreamServers?: () => McpServerConfig[];
   /**
    * Call a tool through the full invoker pipeline (authorization, policy, cache, costs, audit). 11.1: `principal` is

@@ -49,9 +49,9 @@ async function toolCount(g: FeatureGw): Promise<number> {
   return ((await res.json()) as { total: number }).total;
 }
 
-async function echo(g: FeatureGw): Promise<Response> {
+async function echo(g: FeatureGw, signal?: AbortSignal): Promise<Response> {
   return fetch(`${g.base}/api/v1/tools/call`, {
-    method: 'POST', headers: op, body: JSON.stringify({ server: 'remote', tool: 'echo', arguments: { msg: 'verified' } }),
+    method: 'POST', headers: op, signal, body: JSON.stringify({ server: 'remote', tool: 'echo', arguments: { msg: 'verified' } }),
   });
 }
 
@@ -165,15 +165,74 @@ describe('post-quantum upstream TLS', () => {
     expect((await g.admin('pq-tls')).body.servers.map((s: { id: string }) => s.id)).toEqual(['remote', 'remote~1']);
   });
 
-  it('rejects a live policy change before it can expose a staged server', async () => {
+  it('rolls back an incompatible live policy change and keeps the previously committed session', async () => {
     const r = await remoteFor('streamable-http', tlsOptions('X25519'));
     const server = target('streamable-http', r.url);
     const g = await gateway(server, { mode: 'prefer' });
     const current = (await g.admin('pq-tls')).body;
     await expect(g.gw.reload({
       ...cfg({ mode: 'require' }), servers: [server], auth: { strategy: 'api-key', apiKeys: ['op'] },
-    })).rejects.toThrow(/TLS policy changes require a gateway restart/);
+    })).rejects.toThrow(/new config could not be connected/);
     expect((await g.admin('pq-tls')).body.mode).toBe(current.mode);
     expect(await toolCount(g)).toBeGreaterThan(0);
+  });
+
+  it.skipIf(!PQ).each(Object.keys(transports) as Transport[])('publishes a validated hybrid session on a %s policy reload', async (transport) => {
+    const r = await remoteFor(transport, tlsOptions(`${GROUP}:X25519`));
+    const server = target(transport, r.url);
+    const g = await gateway(server, { mode: 'off' });
+    const old = g.gw.generation;
+    const auth = { strategy: 'api-key', apiKeys: ['op'] } as const;
+    const next = { ...cfg({ mode: 'require' }), servers: [server], auth: { ...auth, apiKeys: [...auth.apiKeys] } };
+    g.gw.faults = { 'commit:final': () => { throw new Error('rollback test'); } };
+    await expect(g.gw.reload(next)).rejects.toThrow('rollback test');
+    expect(g.gw.generation.id).toBe(old.id);
+    expect((await echo(g)).status).toBe(200);
+
+    g.gw.faults = undefined;
+    await g.gw.reload(next);
+    expect(g.gw.generation.id).toBeGreaterThan(old.id);
+    expect(g.gw.generation.upstreamTlsRevision).not.toBe(old.upstreamTlsRevision);
+    expect((await echo(g)).status).toBe(200);
+    expect((await g.admin('pq-tls')).body).toMatchObject({
+      mode: 'require', servers: [{ lastConnection: { status: 'Verified', group: GROUP } }],
+    });
+  });
+
+  it.skipIf(!PQ)('lets earlier pinned generations finish before closing their TLS pools', async () => {
+    const r = await remoteFor('streamable-http', tlsOptions(`${GROUP}:X25519`));
+    const server = target('streamable-http', r.url);
+    const auth = { strategy: 'api-key' as const, apiKeys: ['op', 'tls-approver'] };
+    const g = await gateway(server, { mode: 'prefer' }, {
+      auth,
+      policy: { rules: [{ name: 'approve-echo', effect: 'approve', tools: ['echo'] }], approval: { timeoutSeconds: 30 } },
+    });
+    const original = g.gw.generation;
+    const oldManager = g.gw.mtls;
+    const controller = new AbortController();
+    const held = echo(g, controller.signal);
+    try {
+      let approvalId: string | undefined;
+      await expect.poll(async () => {
+        const res = await fetch(`${g.base}/api/v1/approvals`, { headers: op });
+        const body = await res.json() as { pending: { id: string }[] };
+        approvalId = body.pending[0]?.id;
+        return approvalId;
+      }).toBeDefined();
+      await g.gw.reload({ ...cfg({ mode: 'prefer' }), servers: [server], auth });
+      expect(g.gw.mtls).toBe(oldManager);
+      expect(g.gw.generation.id).toBeGreaterThan(original.id);
+      await g.gw.reload({ ...cfg({ mode: 'require' }), servers: [server], auth });
+      expect(g.gw.mtls).not.toBe(oldManager);
+      const approve = await fetch(`${g.base}/api/v1/approvals/${approvalId!}/approve`, {
+        method: 'POST', headers: { ...op, authorization: 'Bearer tls-approver' }, body: '{}',
+      });
+      expect(approve.status).toBe(200);
+      expect((await held).status).toBe(200);
+      expect((await echo(g)).status).toBe(200);
+    } finally {
+      controller.abort();
+      await held.catch(() => undefined);
+    }
   });
 });

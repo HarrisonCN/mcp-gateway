@@ -51,6 +51,10 @@ certificate verification currently rely on Node Crypto/OpenSSL or Web Crypto on 
 The inventory documents algorithms and test evidence for the gateway. FIPS 140-3 would require a validated
 cryptographic module in its approved configuration and separate applicable compliance evidence.
 
+The 2026-12-03 standards check included the FIPS 203 and 204 planning-note errata, RFC 10024 and the OpenSSL
+3.5 release timeline. OpenSSL 3.5.10 was published on 2026-12-01. Gateway deployments should verify the
+advisory coverage of the exact Node or container build they run. [OpenSSL 3.5 release notes](https://openssl-library.org/news/openssl-3.5-notes/)
+
 To refresh the inventory, review crypto imports and egress call sites, enumerate exact direct and transitive
 versions with `npm ls --all --json` and record provider versions from the runtime that performed the tests. Review
 the deploy manifests and the external service trust configuration alongside source. Recheck standards and provider

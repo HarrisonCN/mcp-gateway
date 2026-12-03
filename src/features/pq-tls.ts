@@ -95,10 +95,11 @@ registerFeature({
   since: '9.7.0',
   summary: 'Post-quantum TLS: upstream hybrid negotiation, authenticated probes and peer certificate policy',
   mount(router, ctx) {
-    const probes = new WeakMap<McpServerConfig, ProbeResult>();
+    const probes = new WeakMap<McpServerConfig, { manager: ProbeTransport | undefined; result: ProbeResult }>();
     let probing = false;
     router.get('/', (_req, res) => {
-      const cfg = ctx.config();
+      const tls = ctx.upstreamTls?.();
+      const cfg = tls?.config ?? ctx.config();
       const p = settings(cfg);
       const groups = p?.groups ?? ['X25519MLKEM768'];
       res.set('Cache-Control', 'no-store').json({
@@ -109,14 +110,19 @@ registerFeature({
         openssl: process.versions.openssl,
         groups: p ? effectiveGroups(p) ?? null : null,
         certificatePolicy: p?.certificatePolicy ?? null,
-        servers: p ? matchedTls(ctx.upstreamServers?.() ?? cfg.servers, p).map((s) => ({
-          id: s.id, url: new URL(s.url).origin, lastProbe: probes.get(s) ?? null,
-          lastConnection: ctx.upstreamTls?.observation(s) ?? { status: 'Unknown' },
-        })) : [],
+        servers: p ? matchedTls(ctx.upstreamServers?.() ?? cfg.servers, p).map((s) => {
+          const saved = probes.get(s);
+          return {
+            id: s.id, url: new URL(s.url).origin,
+            lastProbe: saved && saved.manager === tls?.manager ? saved.result : null,
+            lastConnection: tls?.manager.observation(s) ?? { status: 'Unknown' },
+          };
+        }) : [],
       });
     });
     router.post('/probe', async (req, res) => {
-      const cfg = ctx.config();
+      const tls = ctx.upstreamTls?.();
+      const cfg = tls?.config ?? ctx.config();
       const p = settings(cfg);
       if (!p) return badRequest(res, 'postQuantumTls is not configured');
       const body = req.body as { server?: unknown } | undefined;
@@ -129,8 +135,8 @@ registerFeature({
       try {
         const results = [];
         for (const server of list) {
-          const result = await probe(cfg, server, ctx.upstreamTls);
-          probes.set(server, result);
+          const result = await probe(cfg, server, tls?.manager);
+          probes.set(server, { manager: tls?.manager, result });
           results.push(result);
         }
         res.set('Cache-Control', 'no-store').json({ probed: results.length, pq: results.filter((r) => r.pq).length, results });
