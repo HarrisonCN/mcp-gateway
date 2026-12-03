@@ -67,3 +67,9 @@ certificate rollover is required.
 - The upstream policy covers the core MCP channels. Federation, A2A, REST API adapters, JWKS and KMS endpoints,
   Redis, telemetry and edge hosting have separate connections. See the [cryptographic inventory](../security/cryptographic-inventory.md)
   for their coverage.
+
+## Runtime upstream policy
+
+For the optional `features.pqTls.runtimePolicy` layer, see the
+[Phase III runtime guide](../v18/security-runtime-phase3.md). It covers configured network MCP upstreams only;
+the diagnostics do not assert tenant-specific enforcement or protection of externally terminated ingress.

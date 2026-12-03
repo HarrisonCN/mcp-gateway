@@ -243,3 +243,12 @@ tenant owner / cross-tenant owner) and regression tests (`test/regressions-10-2.
 | defaults (`host` loopback + `auth` off) | no Host check and CORS `*`: a web page (or a DNS-rebinding attack) could drive the gateway through the browser, including state-changing admin calls via simple cross-site POSTs | DNS-rebinding protection is on by default in that setup: loopback Host check, loopback-only CORS, foreign `Origin` refused on non-GET requests |
 | admin authorization matrix | all 150+ admin routes answer 401 / 403 for every non-operator caller | no issue |
 | JWT / bearer parsing, JSON-RPC framing, argument size limits, Host parsing | no issue (properties hold) | — |
+
+## Runtime policy and upstream trust (Phase III)
+
+Trusted scope for the optional connection policy is built from registered upstream and transport IDs, not request
+metadata. The connector checks the negotiated group and peer before sending MCP traffic; the operator observations
+are diagnostics, not a way to authorize a different socket. Replicas inherit the primary selector. A failed
+candidate handshake leaves previously committed TLS sessions and policy intact. Current scope is global/upstream/
+transport only: key revocation across gateways and policy re-checks tied to individual callers are not implemented.
+See the [runtime coverage matrix](../v18/security-runtime-phase3.md).

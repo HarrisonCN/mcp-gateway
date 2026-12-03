@@ -515,6 +515,316 @@
                 "require"
               ]
             },
+            "runtimePolicy": {
+              "type": "object",
+              "properties": {
+                "layers": {
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "allOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                              },
+                              {
+                                "type": "string",
+                                "pattern": "^\\S(?:.*\\S)?$"
+                              }
+                            ]
+                          },
+                          "version": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "allowedTlsGroups": {
+                            "minItems": 1,
+                            "maxItems": 17,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "X25519MLKEM768",
+                                "SecP256r1MLKEM768",
+                                "SecP384r1MLKEM1024",
+                                "X25519",
+                                "X448",
+                                "P-256",
+                                "P-384",
+                                "P-521",
+                                "prime256v1",
+                                "secp256r1",
+                                "secp384r1",
+                                "secp521r1",
+                                "ffdhe2048",
+                                "ffdhe3072",
+                                "ffdhe4096",
+                                "ffdhe6144",
+                                "ffdhe8192"
+                              ]
+                            }
+                          },
+                          "approvedProviders": {
+                            "minItems": 1,
+                            "maxItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "const": "openssl"
+                            }
+                          },
+                          "allowedPeerIdentities": {
+                            "minItems": 1,
+                            "maxItems": 64,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256,
+                              "allOf": [
+                                {
+                                  "type": "string",
+                                  "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                                },
+                                {
+                                  "type": "string",
+                                  "pattern": "^\\S(?:.*\\S)?$"
+                                },
+                                {
+                                  "type": "string",
+                                  "pattern": "^[^*]+$"
+                                }
+                              ]
+                            }
+                          },
+                          "requireVerifiedPeer": {
+                            "type": "boolean"
+                          },
+                          "minRsaBits": {
+                            "type": "integer",
+                            "minimum": 1024,
+                            "maximum": 9007199254740991
+                          },
+                          "maxCertificateValidityDays": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "rejectSha1": {
+                            "type": "boolean"
+                          },
+                          "profile": {
+                            "type": "string",
+                            "enum": [
+                              "classic",
+                              "hybrid-preferred",
+                              "hybrid-required"
+                            ]
+                          },
+                          "selector": {
+                            "type": "object",
+                            "properties": {},
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "version",
+                          "profile"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "allOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                              },
+                              {
+                                "type": "string",
+                                "pattern": "^\\S(?:.*\\S)?$"
+                              }
+                            ]
+                          },
+                          "version": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "allowedTlsGroups": {
+                            "minItems": 1,
+                            "maxItems": 17,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "X25519MLKEM768",
+                                "SecP256r1MLKEM768",
+                                "SecP384r1MLKEM1024",
+                                "X25519",
+                                "X448",
+                                "P-256",
+                                "P-384",
+                                "P-521",
+                                "prime256v1",
+                                "secp256r1",
+                                "secp384r1",
+                                "secp521r1",
+                                "ffdhe2048",
+                                "ffdhe3072",
+                                "ffdhe4096",
+                                "ffdhe6144",
+                                "ffdhe8192"
+                              ]
+                            }
+                          },
+                          "approvedProviders": {
+                            "minItems": 1,
+                            "maxItems": 1,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "const": "openssl"
+                            }
+                          },
+                          "allowedPeerIdentities": {
+                            "minItems": 1,
+                            "maxItems": 64,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256,
+                              "allOf": [
+                                {
+                                  "type": "string",
+                                  "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                                },
+                                {
+                                  "type": "string",
+                                  "pattern": "^\\S(?:.*\\S)?$"
+                                },
+                                {
+                                  "type": "string",
+                                  "pattern": "^[^*]+$"
+                                }
+                              ]
+                            }
+                          },
+                          "requireVerifiedPeer": {
+                            "type": "boolean"
+                          },
+                          "minRsaBits": {
+                            "type": "integer",
+                            "minimum": 1024,
+                            "maximum": 9007199254740991
+                          },
+                          "maxCertificateValidityDays": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "rejectSha1": {
+                            "type": "boolean"
+                          },
+                          "profile": {
+                            "type": "string",
+                            "enum": [
+                              "classic",
+                              "hybrid-preferred",
+                              "hybrid-required"
+                            ]
+                          },
+                          "selector": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "upstream": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256,
+                                    "allOf": [
+                                      {
+                                        "type": "string",
+                                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "pattern": "^\\S(?:.*\\S)?$"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "pattern": "^[^*?\\[\\]]+$"
+                                      }
+                                    ]
+                                  },
+                                  "transport": {
+                                    "type": "string",
+                                    "enum": [
+                                      "streamable-http",
+                                      "sse",
+                                      "websocket"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "upstream"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "transport": {
+                                    "type": "string",
+                                    "enum": [
+                                      "streamable-http",
+                                      "sse",
+                                      "websocket"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "transport"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "version",
+                          "selector"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "layers"
+              ],
+              "additionalProperties": false
+            },
             "groups": {
               "default": [
                 "X25519MLKEM768"

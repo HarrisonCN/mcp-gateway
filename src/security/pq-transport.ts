@@ -30,6 +30,12 @@ export interface ActivePqTlsPolicy {
   mode: 'prefer' | 'require';
   groups: string | undefined;
   certificatePolicy: PqTlsSettings['certificatePolicy'];
+  runtime?: {
+    fingerprint: string;
+    revision: number;
+    profile: 'classic' | 'hybrid-preferred' | 'hybrid-required';
+    peerIdentities: readonly string[] | null;
+  };
 }
 
 export function compilePqTls(p: PqTlsSettings | undefined) {
@@ -89,6 +95,7 @@ export function inspectHandshake(socket: TLSSocket, policy: ActivePqTlsPolicy) {
   if (group && !policy.groups?.split(':').some((allowed) => tlsGroupName(allowed) === tlsGroupName(group))) {
     violations.push('negotiated TLS group is outside policy');
   }
+  if (policy.runtime && keyExchange === 'unknown') violations.push('negotiated TLS group could not be verified');
   if (policy.mode === 'require' && keyExchange !== 'hybrid') violations.push('verified hybrid TLS group required');
   return { protocol, group, keyExchange, certificate, violations };
 }

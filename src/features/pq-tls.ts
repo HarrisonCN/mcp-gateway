@@ -83,6 +83,11 @@ export async function probe(
   return r;
 }
 
+function runtimeTargets(servers: McpServerConfig[]): Array<McpServerConfig & { url: string }> {
+  return servers.filter((s): s is McpServerConfig & { url: string } =>
+    s.enabled !== false && s.transport !== 'stdio' && !!s.url);
+}
+
 function matchedTls(servers: McpServerConfig[], p: PqTlsSettings): Array<McpServerConfig & { url: string }> {
   const matchers = p.servers.map(globToRegExp);
   return servers.filter((s): s is McpServerConfig & { url: string } =>
@@ -102,22 +107,26 @@ registerFeature({
       const cfg = tls?.config ?? ctx.config();
       const p = settings(cfg);
       const groups = p?.groups ?? ['X25519MLKEM768'];
+      const available = ctx.upstreamServers?.() ?? cfg.servers;
+      const targets = !p ? [] : p.runtimePolicy ? runtimeTargets(available) : matchedTls(available, p);
       res.set('Cache-Control', 'no-store').json({
         configured: !!p,
         mode: p?.mode ?? 'off',
+        runtimePolicyConfigured: !!p?.runtimePolicy,
         supported: groups.some((group) => groupsSupported([group])),
         capabilities: groups.map((group) => ({ group, supported: groupsSupported([group]) })),
         openssl: process.versions.openssl,
         groups: p ? effectiveGroups(p) ?? null : null,
         certificatePolicy: p?.certificatePolicy ?? null,
-        servers: p ? matchedTls(ctx.upstreamServers?.() ?? cfg.servers, p).map((s) => {
+        servers: targets.map((s) => {
           const saved = probes.get(s);
           return {
             id: s.id, url: new URL(s.url).origin,
             lastProbe: saved && saved.manager === tls?.manager ? saved.result : null,
+            runtimePolicy: tls?.manager.describeRuntimePolicy(s) ?? null,
             lastConnection: tls?.manager.observation(s) ?? { status: 'Unknown' },
           };
-        }) : [],
+        }),
       });
     });
     router.post('/probe', async (req, res) => {
@@ -125,6 +134,10 @@ registerFeature({
       const cfg = tls?.config ?? ctx.config();
       const p = settings(cfg);
       if (!p) return badRequest(res, 'postQuantumTls is not configured');
+      // The old A/B probe intentionally varies the configured groups. It is not evidence for a new runtime layer.
+      if (p.runtimePolicy) return void res.status(409).json({
+        error: 'Conflict', message: 'Legacy A/B probing is unavailable with runtime policy; inspect actual upstream connections',
+      });
       const body = req.body as { server?: unknown } | undefined;
       const want = body?.server;
       if (want !== undefined && (typeof want !== 'string' || !want.trim())) return badRequest(res, '"server" must be a nonempty id');
