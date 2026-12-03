@@ -16,8 +16,8 @@
  * @module plugins/trust
  */
 
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
-import { mlDsaSign, mlDsaVerify, type MlDsaKey, type MlDsaPublicKey } from '../security/pq.js';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { ed25519PrivateKey, ed25519PublicKey, ed25519Verify, mlDsaSign, mlDsaVerify, type MlDsaKey, type MlDsaPublicKey } from '../security/pq.js';
 
 // 13.3.0: the schema lives in trust-schema.ts so config validation never loads the ML-DSA backend (@noble/*).
 export { PluginTrustSchema, type PluginTrustConfig } from './trust-schema.js';
@@ -46,7 +46,7 @@ export function signArtifact(bytes: Uint8Array | string, privateKeyPem: string, 
   return {
     keyId,
     sha256: digest,
-    signature: sign(null, message(digest), createPrivateKey(privateKeyPem)).toString('base64'),
+    signature: sign(null, message(digest), ed25519PrivateKey(privateKeyPem)).toString('base64'),
     ...(mldsaKey ? { mldsa: mlDsaSign(mldsaKey, message(digest)) } : {}),
   };
 }
@@ -62,7 +62,7 @@ export function verifyArtifact(bytes: Uint8Array | string, sig: unknown, keys: R
   const key = keys.find((k) => k.id === s.keyId);
   if (!key) return { ok: false, reason: `untrusted key "${s.keyId}"` };
   try {
-    if (!verify(null, message(digest), createPublicKey(key.publicKey), Buffer.from(s.signature, 'base64'))) return { ok: false, reason: 'bad signature' };
+    if (!ed25519Verify(ed25519PublicKey(key.publicKey), message(digest), s.signature)) return { ok: false, reason: 'bad signature' };
     // 10.8 hybrid: a key with an ML-DSA part only accepts signatures carrying a valid ML-DSA signature too.
     if (key.mldsa || opts.requirePostQuantum) {
       if (!key.mldsa) return { ok: false, reason: `key "${key.id}" has no ML-DSA public key and pluginTrust.requirePostQuantum is on` };

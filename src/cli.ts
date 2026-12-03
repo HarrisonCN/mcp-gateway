@@ -820,8 +820,9 @@ pluginCmd
     let pq: import('./security/pq.js').MlDsaKey | undefined;
     if (options.pqKey) {
       const { parseMlDsaKey } = await import('./security/pq.js');
-      const raw = JSON.parse(readFileSync(options.pqKey, 'utf8')) as { mldsa?: unknown };
-      pq = parseMlDsaKey(raw.mldsa ?? raw, true) as import('./security/pq.js').MlDsaKey;
+      const { readPqJson } = await import('./security/pq-documents.js');
+      const raw = readPqJson(options.pqKey) as { mldsa?: unknown } | null;
+      pq = parseMlDsaKey(raw?.mldsa ?? raw, true);
     }
     const sig = signArtifact(readFileSync(file), readFileSync(options.key, 'utf8'), options.keyId, pq);
     writeFileSync(`${file}.sig`, JSON.stringify(sig, null, 2) + '\n');
@@ -863,22 +864,65 @@ pqCmd
   .description('Generate an Ed25519 + ML-DSA hybrid key (features.pqIdentity.keyFile, plugin sign --pq-key)')
   .option('-o, --out <prefix>', 'Output prefix (writes <prefix>.hybrid.json and <prefix>.pub.json)', 'gateway')
   .option('--alg <alg>', 'ml-dsa-44 | ml-dsa-65 | ml-dsa-87', 'ml-dsa-65')
+  .option('--native', 'Require the qualified native ML-DSA provider')
   .action(async (options) => {
     const { hybridKeygen, ML_DSA_LEVELS, pqBackend } = await import('./security/pq.js');
     if (!ML_DSA_LEVELS.includes(options.alg)) { logger.error(`--alg must be one of ${ML_DSA_LEVELS.join(', ')}`); process.exit(1); }
-    const { writeFileSync } = await import('fs');
-    const k = hybridKeygen(options.alg);
-    writeFileSync(`${options.out}.hybrid.json`, JSON.stringify(k.privateKey, null, 2) + '\n', { mode: 0o600 });
-    writeFileSync(`${options.out}.pub.json`, JSON.stringify(k.publicKey, null, 2) + '\n');
-    console.log(`Wrote ${options.out}.hybrid.json (secret) and ${options.out}.pub.json (Ed25519 + ${options.alg}). Backend: ${pqBackend().note}`);
+    const { writeHybridKeyFiles } = await import('./security/pq-documents.js');
+    const policy = options.native ? 'native' : 'auto';
+    const keys = hybridKeygen(options.alg, policy);
+    writeHybridKeyFiles(options.out, keys);
+    console.log(`Wrote ${options.out}.hybrid.json (secret) and ${options.out}.pub.json (Ed25519 + ${options.alg}). Backend: ${pqBackend(options.alg, policy).note}`);
   });
 pqCmd
   .command('info')
-  .description('Show which ML-DSA implementation this runtime uses')
-  .action(async () => {
+  .description('Show runtime ML-DSA providers and TLS group support')
+  .option('--json', 'Print JSON')
+  .action(async (options) => {
+    const { ML_DSA_LEVELS, pqBackend } = await import('./security/pq.js');
+    const { HYBRID_TLS_GROUPS } = await import('./security/algorithms.js');
+    const { groupsSupported } = await import('./security/pq-transport.js');
+    const signatures = ML_DSA_LEVELS.map((algorithm) => ({ algorithm, ...pqBackend(algorithm) }));
+    const tlsGroups = HYBRID_TLS_GROUPS.map((group) => ({ group, supported: groupsSupported([group]) }));
+    if (options.json) {
+      console.log(JSON.stringify({ node: process.versions.node, openssl: process.versions.openssl, signatures, tlsGroups }));
+    } else {
+      for (const entry of signatures) console.log(`${entry.algorithm} (${entry.backend}): ${entry.note}`);
+      for (const entry of tlsGroups) console.log(`${entry.group}: ${entry.supported ? 'supported by local TLS provider' : 'unavailable'}`);
+    }
+  });
+pqCmd
+  .command('verify <document>')
+  .description('Verify a gateway identity or manifest offline against a pinned hybrid public key')
+  .requiredOption('--public-key <file>', 'Trusted .pub.json file from outside the document')
+  .requiredOption('--key-id <id>', 'Expected signed key id')
+  .requiredOption('--subject <subject>', 'Expected signed gateway identity')
+  .requiredOption('--domain <domain>', 'identity | manifest')
+  .option('--native', 'Require the qualified native ML-DSA provider')
+  .option('--json', 'Print JSON')
+  .action(async (file: string, options) => {
+    const { DOMAIN, loadHybridPublicKey, readPqJson, verifyDocument } = await import('./security/pq-documents.js');
     const { pqBackend } = await import('./security/pq.js');
-    const b = pqBackend();
-    console.log(`${b.backend}: ${b.note}`);
+    let result: import('./security/pq.js').HybridVerify;
+    if (options.domain !== 'identity' && options.domain !== 'manifest') {
+      result = { ok: false, reason: '--domain must be identity or manifest' };
+    } else if (!options.keyId.trim() || !options.subject.trim()) {
+      result = { ok: false, reason: '--key-id and --subject must be nonempty' };
+    } else {
+      try {
+        const key = loadHybridPublicKey(options.publicKey);
+        const backend = options.native ? 'native' : 'auto';
+        pqBackend(key.mldsa.alg, backend);
+        result = verifyDocument(readPqJson(file), key, DOMAIN[options.domain as 'identity' | 'manifest'], {
+          keyId: options.keyId, subject: options.subject, backend,
+        });
+      } catch (error) {
+        result = { ok: false, reason: (error as Error).message };
+      }
+    }
+    if (options.json) console.log(JSON.stringify(result));
+    else console.log(result.ok ? 'Verified against the pinned key' : result.reason);
+    if (!result.ok) process.exitCode = 1;
   });
 
 // ─── conformance (5.1) ────────────────────────────────────────────────────────

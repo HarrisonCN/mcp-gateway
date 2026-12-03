@@ -13,12 +13,9 @@
 | 10.x (LTS) | ✅ bug and security fixes until 2027-10-31, then security fixes only until 2028-10-31 — latest 10.9.16 (npm dist-tag `v10-lts`, image `:10`) |
 | < 10.0 | ❌ — please upgrade (`mcp-gateway migrate`, see [Migrating to 10.0](docs/guides/migrating-to-v10.md) and [Migrating to 11.0](docs/guides/migrating-to-v11.md)) |
 
-14.x is the current line (config schema v12 — v11 files are read until 15.0 —, module lifecycle v2 with capability
-declarations, central authorizer, isolated stdio servers, on-demand feature modules). 13.9.x is maintained for security
-and critical fixes ([version policy](docs/versions.md)). 10.x is the long-term-support line:
-config schema v10 stays stable across every 10.x minor release, and its LTS dates are unchanged by 11.0.
-`ltsStatus()` / `GET /api/v1/admin/kernel` report the running line and the 10.x support window. Security fixes for
-10.x ship as 10.x patch releases.
+17.x uses Node 24, config schema v13 and the central authorizer. The v18 foundation is a development track.
+`ltsStatus()` and `GET /api/v1/admin/kernel` report the running line and the 10.x support window.
+[Version policy](docs/versions.md)
 
 ## Reporting a vulnerability
 
@@ -91,6 +88,8 @@ revocation, stdio environment allowlist).
 
 [docs/security/threat-model.md](docs/security/threat-model.md) describes the data flow (client → auth → policy →
 upstream MCP servers / child processes), the trust boundaries, known limitations and the findings of each audit.
+For algorithm migration, review the [cryptographic inventory](docs/security/cryptographic-inventory.md) and the
+[post-quantum security foundation](docs/v18/security-foundation.md).
 
 ## Hardening a deployment
 

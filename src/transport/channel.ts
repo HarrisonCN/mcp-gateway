@@ -14,6 +14,7 @@
  */
 
 import type { McpServerConfig } from '../utils/types.js';
+import type { MtlsManager } from '../security/mtls.js';
 
 export type JsonRpcId = string | number;
 
@@ -84,6 +85,8 @@ export interface ChannelOptions {
   envPassthrough?: string[];
   /** 12.0: base directory for relative `isolation.cwd` (the config file's directory). */
   baseDir?: string;
+  /** TLS enforcement and connection pools owned by the calling gateway. */
+  upstreamTls?: Pick<MtlsManager, 'fetchFor' | 'websocketOptions'>;
 }
 
 export type ChannelFactory = (config: McpServerConfig, options: ChannelOptions) => UpstreamChannel;

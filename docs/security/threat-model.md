@@ -1,9 +1,38 @@
 # Threat model
 
-Scope: the Node.js gateway (`@winstonsayno/mcp-gateway`, `src/`) as of **13.3**. The edge runtime (`/edge`), the client
-SDKs and the dashboard demo on GitHub Pages are out of scope except where noted. The document is reviewed in every 13.x
-minor release (it was last rewritten for the modular 13.x architecture in 13.3.0; the 10.x baseline audits are kept in
-the appendix). Report gaps through [private vulnerability reporting](../../SECURITY.md#reporting-a-vulnerability).
+This update covers the 17.1.2 main baseline and the post-quantum foundation development branch. The Node gateway
+is the enforcement boundary. Edge, SDKs, the dashboard and external infrastructure are included where they supply
+trust or receive sensitive data. The 13.x architecture and historical audits below describe the original controls.
+Refresh the model with each change to the algorithm, policy, key lifecycle or transport boundary.
+[Cryptographic inventory](cryptographic-inventory.md) · [Private vulnerability reporting](../../SECURITY.md#reporting-a-vulnerability)
+
+## Post-quantum and zero-trust threat review
+
+The model assumes a network observer can retain traffic, a peer or tenant can behave maliciously, and a service,
+operator credential or build dependency may be compromised. The owner of gateway config can authorize code to run.
+The gateway authenticates and authorizes calls, and operators control trust roots, proxy boundaries, storage and
+deployment privileges. A future large-scale quantum attacker adds risk to classical asymmetric cryptography.
+
+| Threat | Timing and boundary | Gateway control and residual risk |
+| --- | --- | --- |
+| Harvest now, decrypt later | Capture is possible today. Future quantum computation threatens classical asymmetric key exchange on each network hop. | Hybrid key agreement on configured MCP upstreams reduces that hop's exposure. Long-lived data on ingress, Redis, federation, A2A, SaaS, telemetry and edge requires separate evidence. |
+| Identity or signature forgery | Classical RSA, ECDSA and EdDSA exposure grows with quantum capability. Leaked classical or hybrid private keys matter now. | Keep JOSE interoperability. Application identity requires pinned keys and both signatures. Classical CA and signing roots remain at their own boundaries. |
+| MITM, downgrade and incorrect proxy metadata | Current. Network, app-to-upstream and terminator boundaries. | Active PQ policy is verified before MCP request bytes. Required mode refuses unknown groups. Certificate identity verification is independent. Treat externally terminated inbound TLS as Unknown until trusted evidence exists. |
+| Key leakage, theft and rotation races | Current. Gateway host, filesystem, KMS and multiple instances. | Separate secret and public files, fail on unqualified native providers when required, and verify material on load. Versioned revocation, transactional rotation and external signing are open. Cloud/HSM export and side-channel policy depend on the provider. |
+| Token replay, session hijacking and OAuth token passthrough | Current. Downstream sessions, peer calls, OAuth and upstream dispatch. | Existing issuer/audience/resource binding, TTL and scoping constrain misuse. TLS protects transit. A stolen bearer or shared signing secret can still be replayed within its trust window. Keep downstream authorization separate from curated upstream credentials. |
+| Cross-tenant access, confused deputy and Agent privilege escalation | Current. Tool resolution, caches, credentials, routing and multi-instance state. | The central authorizer checks the final dispatch context and subject. Preserve tenant scope and policy after hooks and on retries. Test stores and peers across disruption and rotation. |
+| Malicious MCP server, Agent, plugin and chained tools | Current. Upstream messages, model-generated arguments, plugin/runtime hooks and scheduling. | Enforce scope, schema, approvals, supervision and sandboxing. Treat tool descriptions and results as untrusted. An authorized external peer can still lie or trigger its own side effects. |
+| Prompt injection, tool poisoning, shadowing and schema tampering | Current. Tool discovery, model context and call metadata. | The description and schema guards, stable tool routing, final-target authorization and an opt-in signed manifest provide distinct checks. Binding tool versions to independently trusted upstream identity remains work. |
+| SSRF, DNS rebinding, RCE and XSS | Current. Admin config, browser origin, peer fetch and stdio execution. | Host/Origin, same-origin checks on managed channels, CSP, network policy, permission isolation and input bounds mitigate distinct paths. Network containment and proxy rules remain deployment controls. |
+| Data exfiltration and privacy leakage | Current and capture-for-later. Tool results, caches, logs, stores, telemetry and backups. | Minimize retention and use redaction, DLP, scoped access and validated ingress/egress. Per-tenant authenticated encryption for durable data remains open. |
+| Supply-chain pollution | Current. npm locks, build, container and plugin artifacts. | Keep scanning, digest checks, artifact signature verification and provenance. Trust configured signers and build infrastructure separately. Validate approved runtime versions and dependencies. |
+| Crypto resource exhaustion and side channels | Current. Handshakes, signatures, key generation and noisy-neighbor scheduling. | Reuse validated sockets, bound probe timing and request sizes. Limit high-cost work with quotas and test fixed-hardware latency and saturation. JS fallback timing remains an external-review item. |
+| Distributed node compromise and partitions | Current. Store, federation, shared providers, rollout and policy caches. | Restrict node privileges and keys. Preserve fail-closed state requirements during disconnect. Prove multi-instance replay and revocation consistency before trusting shared cryptographic state. |
+| Audit alteration, truncation and rollback | Current. Local file, process and centralized retention. | Hash and sign checkpoints. A verifier needs external sequence evidence and a trusted signer to detect a replaced or truncated chain. Per-instance streams and mixed-key retention need separate verification. |
+
+Release evidence must identify each hop, the policy, the actual negotiated algorithm and the authenticated
+identity. Independent reviews and hardware-backed claims depend on deployment evidence.
+[Security foundation](../v18/security-foundation.md) · [Release gates](../release-gates.md)
 
 ## Architecture in one page (13.x)
 

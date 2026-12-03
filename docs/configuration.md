@@ -992,6 +992,7 @@ features:
   pqIdentity:
     keyFile: keys/gateway.hybrid.json          # mcp-gateway pq keygen
     keyId: gw-2026
+    backend: native                          # auto allows the experimental fallback
     auditLog: { dir: .mcp-gateway/pq-audit, checkpointEvery: 100 }
   pluginTrust:
     requirePostQuantum: true                   # plugin signatures must be Ed25519 + ML-DSA hybrids
@@ -1442,7 +1443,7 @@ See [docs/perf/p99-analysis.md](perf/p99-analysis.md).
 
 ## Zero-trust upstream mTLS (4.5)
 
-Present the gateway's X.509 identity to HTTPS upstreams and verify theirs by **SPIFFE ID** instead of hostname.
+Present the gateway's X.509 identity to HTTPS and WSS upstreams and verify theirs by **SPIFFE ID** or hostname.
 Works with SPIRE (`spiffe-helper` writing the SVID files) or any PKI; certificates are re-read and rotated without a
 restart.
 
@@ -1454,7 +1455,7 @@ mtls:
     bundle: /run/spire/bundle.pem      # CAs trusted for upstream servers
   reloadIntervalSeconds: 60            # rotation check (0 = load once)
   expiryWarningHours: 24
-  requireForAll: false                 # true: every https:// upstream uses mTLS
+  requireForAll: false                 # true: encrypted MCP upstreams require a loaded client identity
 servers:
   - id: search
     name: Search
@@ -1468,5 +1469,7 @@ servers:
 ```
 
 A rotated certificate replaces the connection pool (new connections use it); a key that does not match its certificate
-is rejected and the current identity kept. Status: `GET /api/v1/mtls`.
+is rejected and the current identity kept. Changes to global mTLS settings require a restart.
+Inspect the current state at `GET /api/v1/mtls`. Configure hybrid TLS and leaf policy with
+[`features.pqTls`](guides/pq-tls.md).
 

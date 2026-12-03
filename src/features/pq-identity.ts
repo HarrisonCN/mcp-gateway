@@ -37,8 +37,8 @@ import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { registerFeature, objectBody, badRequest } from '../gateway/features.js';
 import { registerCallHook, type HookCall } from '../gateway/hooks.js';
-import { hybridSign, hybridVerify, parseMlDsaKey, pqBackend, publicPart, type HybridPrivateKey, type HybridPublicKey, type HybridSignature, type MlDsaKey } from '../security/pq.js';
-import { createPrivateKey, createPublicKey } from 'node:crypto';
+import { hybridSign, hybridVerify, pqBackend, type HybridPrivateKey, type HybridPublicKey, type HybridSignature, type MlDsaBackendPolicy } from '../security/pq.js';
+import { canonical, DOMAIN, loadHybridKey, signDocument, verifyDocument, type SignedDocument } from '../security/pq-documents.js';
 import type { GatewayConfig } from '../utils/types.js';
 import { isToolInScope } from '../auth/scopes.js';
 import type { AuthedRequest } from '../auth/middleware.js';
@@ -50,46 +50,10 @@ const pqState = instanceLocal('pq-identity', 'pqState', () => ({ rt: undefined a
 
 
 export { type PqIdentityConfig, PqIdentitySchema } from './schemas/pq-identity.js';
+export { canonical, DOMAIN, loadHybridKey, signDocument, verifyDocument, type SignedDocument } from '../security/pq-documents.js';
 type Parsed = z.output<typeof PqIdentitySchema>;
 
-/** Canonical JSON (sorted keys) — what gets hashed and signed. */
-export function canonical(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
-  if (v && typeof v === 'object') return `{${Object.keys(v as object).sort().filter((k) => (v as Record<string, unknown>)[k] !== undefined).map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`).join(',')}}`;
-  return JSON.stringify(v ?? null);
-}
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
-
-/** Load and validate a hybrid private key file `{ ed25519: PEM, mldsa: { kty, alg, pub, seed } }`. */
-export function loadHybridKey(file: string): { privateKey: HybridPrivateKey; publicKey: HybridPublicKey } {
-  const raw = JSON.parse(readFileSync(file, 'utf8')) as { ed25519?: unknown; mldsa?: unknown };
-  if (typeof raw.ed25519 !== 'string') throw new Error(`${file}: "ed25519" must be a PKCS#8 PEM private key`);
-  const ed = createPrivateKey(raw.ed25519);
-  if (ed.asymmetricKeyType !== 'ed25519') throw new Error(`${file}: "ed25519" is a ${ed.asymmetricKeyType} key`);
-  const ml = parseMlDsaKey(raw.mldsa, true) as MlDsaKey;
-  return {
-    privateKey: { ed25519: raw.ed25519, mldsa: ml },
-    publicKey: { ed25519: createPublicKey(ed).export({ type: 'spki', format: 'pem' }).toString(), mldsa: publicPart(ml) },
-  };
-}
-
-export interface SignedDocument<T> {
-  payload: T;
-  keyId: string;
-  signature: HybridSignature;
-}
-
-export function signDocument<T>(payload: T, keyId: string, key: HybridPrivateKey, domain: string): SignedDocument<T> {
-  return { payload, keyId, signature: hybridSign(key, `${domain}\n${canonical(payload)}`) };
-}
-
-export function verifyDocument(doc: unknown, key: HybridPublicKey, domain: string): { ok: true } | { ok: false; reason: string } {
-  const d = doc as Partial<SignedDocument<unknown>> | null;
-  if (!d || d.payload === undefined || !d.signature) return { ok: false, reason: 'not a signed document ({ payload, keyId, signature })' };
-  return hybridVerify(key, `${domain}\n${canonical(d.payload)}`, d.signature);
-}
-
-export const DOMAIN = { identity: 'mcp-gateway-identity:v1', manifest: 'mcp-gateway-tool-manifest:v1', audit: 'mcp-gateway-audit:v1' } as const;
 
 // ─── audit chain ────────────────────────────────────────────────────────────
 
@@ -128,7 +92,7 @@ export class AuditChain {
   private lastCheckpointAt = Date.now();
   private loaded?: string;
 
-  constructor(private readonly opts: () => { dir?: string; maxEntries: number; checkpointEvery: number; keyId: string; key: HybridPrivateKey }) {}
+  constructor(private readonly opts: () => { dir?: string; maxEntries: number; checkpointEvery: number; keyId: string; key: HybridPrivateKey; backend?: MlDsaBackendPolicy }) {}
 
   load(): void {
     const dir = this.opts().dir;
@@ -185,7 +149,7 @@ export class AuditChain {
   checkpoint(now = new Date()): AuditCheckpoint | undefined {
     if (this.sinceCheckpoint === 0) return undefined;
     const o = this.opts();
-    const c: AuditCheckpoint = { type: 'checkpoint', seq: this.seq, hash: this.head, at: now.toISOString(), keyId: o.keyId, signature: hybridSign(o.key, checkpointMessage(this.seq, this.head)) };
+    const c: AuditCheckpoint = { type: 'checkpoint', seq: this.seq, hash: this.head, at: now.toISOString(), keyId: o.keyId, signature: hybridSign(o.key, checkpointMessage(this.seq, this.head), o.backend) };
     this.sinceCheckpoint = 0;
     this.lastCheckpointAt = now.getTime();
     this.write(c);
@@ -198,7 +162,7 @@ export class AuditChain {
 }
 
 /** Recompute the chain and check every checkpoint. The first kept entry anchors the chain when older ones were trimmed. */
-export function verifyAudit(records: readonly AuditRecord[], key: HybridPublicKey): { ok: boolean; entries: number; checkpoints: number; verifiedThrough: number; unsignedTail: number; problems: string[] } {
+export function verifyAudit(records: readonly AuditRecord[], key: HybridPublicKey, backend?: MlDsaBackendPolicy): { ok: boolean; entries: number; checkpoints: number; verifiedThrough: number; unsignedTail: number; problems: string[] } {
   const problems: string[] = [];
   let prev: string | undefined;
   let lastSeq: number | undefined;
@@ -219,7 +183,7 @@ export function verifyAudit(records: readonly AuditRecord[], key: HybridPublicKe
     } else {
       checkpoints++;
       if (hashes.has(r.seq) && hashes.get(r.seq) !== r.hash) problems.push(`checkpoint ${r.seq}: does not match the chain`);
-      const v = hybridVerify(key, checkpointMessage(r.seq, r.hash), r.signature);
+      const v = hybridVerify(key, checkpointMessage(r.seq, r.hash), r.signature, backend);
       if (!v.ok) problems.push(`checkpoint ${r.seq}: ${v.reason}`);
       else if (hashes.get(r.seq) === r.hash) verifiedThrough = r.seq;
     }
@@ -232,6 +196,7 @@ export function verifyAudit(records: readonly AuditRecord[], key: HybridPublicKe
 interface Runtime {
   cfgKey: string;
   c: Parsed;
+  auditDir?: string;
   keys: { privateKey: HybridPrivateKey; publicKey: HybridPublicKey };
   chain: AuditChain;
 }
@@ -242,16 +207,26 @@ export function pqIdentityOf(cfg: GatewayConfig): Runtime | undefined {
   if (!c.enabled) return undefined;
   const base = cfg.configDir ?? process.cwd();
   const keyFile = resolve(base, c.keyFile);
-  const cfgKey = JSON.stringify([keyFile, c.keyId, c.auditLog]);
+  const dir = c.auditLog.dir ? resolve(base, c.auditLog.dir) : undefined;
+  const cfgKey = JSON.stringify([keyFile, c.keyId, c.backend, dir, c.auditLog]);
   if (pqState.rt?.cfgKey === cfgKey) {
     pqState.rt.c = c;
     return pqState.rt;
   }
-  const keys = loadHybridKey(keyFile);
-  const dir = c.auditLog.dir ? resolve(base, c.auditLog.dir) : undefined;
-  const chain = pqState.rt && pqState.rt.chain && JSON.stringify(pqState.rt.c.auditLog) === JSON.stringify(c.auditLog) ? pqState.rt.chain : undefined;
-  const next: Runtime = { cfgKey, c, keys, chain: chain ?? (undefined as unknown as AuditChain) };
-  next.chain = chain ?? new AuditChain(() => ({ dir, maxEntries: next.c.auditLog.maxEntries, checkpointEvery: next.c.auditLog.checkpointEvery, keyId: next.c.keyId, key: next.keys.privateKey }));
+  const keys = loadHybridKey(keyFile, c.backend);
+  const previous = pqState.rt;
+  if (previous && previous.auditDir === dir) {
+    // The existing chain's signer resolves from this runtime, including after a key change.
+    Object.assign(previous, { cfgKey, c, keys });
+    return previous;
+  }
+  const next: Runtime = {
+    cfgKey, c, keys, auditDir: dir,
+    chain: new AuditChain(() => ({
+      dir, maxEntries: next.c.auditLog.maxEntries, checkpointEvery: next.c.auditLog.checkpointEvery,
+      keyId: next.c.keyId, key: next.keys.privateKey, backend: next.c.backend,
+    })),
+  };
   pqState.rt = next;
   return pqState.rt;
 }
@@ -272,7 +247,7 @@ export function identityDocument(r: Runtime, now = new Date()): SignedDocument<R
     notBefore: notBefore.toISOString(),
     notAfter: new Date(notBefore.getTime() + r.c.validityDays * 86_400_000).toISOString(),
   };
-  return signDocument(payload, r.c.keyId, r.keys.privateKey, DOMAIN.identity);
+  return signDocument(payload, r.c.keyId, r.keys.privateKey, DOMAIN.identity, r.c.backend);
 }
 
 const audit = (call: HookCall, cfg: GatewayConfig, outcome: AuditEntry['outcome'], code?: number) => {
@@ -335,7 +310,7 @@ registerFeature({
       const r = need(res);
       if (!r) return;
       const calls = r.chain.records.filter((x) => x.type === 'call').length;
-      res.json({ experimental: true, ...pqBackend(), keyId: r.c.keyId, publicKey: r.keys.publicKey, identity: identityDocument(r), audit: { enabled: r.c.auditLog.enabled, persisted: !!r.c.auditLog.dir, seq: r.chain.seq, head: r.chain.head, inMemory: calls } });
+      res.json({ experimental: true, ...pqBackend(r.keys.publicKey.mldsa.alg, r.c.backend), keyId: r.c.keyId, publicKey: r.keys.publicKey, identity: identityDocument(r), audit: { enabled: r.c.auditLog.enabled, persisted: !!r.c.auditLog.dir, seq: r.chain.seq, head: r.chain.head, inMemory: calls } });
     });
     router.get('/audit', (req, res) => {
       const r = need(res);
@@ -353,16 +328,18 @@ registerFeature({
       if (!r) return;
       const b = (req.body ?? {}) as { records?: unknown };
       if (b.records !== undefined && !Array.isArray(b.records)) return badRequest(res, '"records" must be an array of audit records');
-      res.json(verifyAudit((b.records as AuditRecord[] | undefined) ?? r.chain.records, r.keys.publicKey));
+      res.json(verifyAudit((b.records as AuditRecord[] | undefined) ?? r.chain.records, r.keys.publicKey, r.c.backend));
     });
     router.post('/verify', (req, res) => {
       const b = objectBody(req, res);
       if (!b) return;
       const r = need(res);
       if (!r) return;
-      const domain = typeof b.domain === 'string' && b.domain in DOMAIN ? DOMAIN[b.domain as keyof typeof DOMAIN] : undefined;
+      const domain = typeof b.domain === 'string' && Object.hasOwn(DOMAIN, b.domain) ? DOMAIN[b.domain as keyof typeof DOMAIN] : undefined;
       if (!domain) return badRequest(res, `"domain" must be one of ${Object.keys(DOMAIN).join(', ')}`);
-      res.json(verifyDocument(b.document, r.keys.publicKey, domain));
+      res.json(verifyDocument(b.document, r.keys.publicKey, domain, {
+        keyId: r.c.keyId, subject: r.c.gatewayId ?? r.c.keyId, backend: r.c.backend,
+      }));
     });
   },
   mountClient: (router, ctx) => {
@@ -389,7 +366,11 @@ registerFeature({
         .filter((t) => isToolInScope((req as AuthedRequest).scope, t.serverId, t.name)) // a scoped key sees (and gets signed) only its tools
         .map((t) => ({ server: t.serverId, name: t.name, description: t.description ?? '', inputSchemaSha256: sha256(canonical(t.inputSchema ?? {})) }))
         .sort((a, b) => `${a.server}/${a.name}`.localeCompare(`${b.server}/${b.name}`));
-      res.json(signDocument({ type: 'mcp-gateway-tool-manifest', subject: r.c.gatewayId ?? r.c.keyId, issuedAt: new Date().toISOString(), tools }, r.c.keyId, r.keys.privateKey, DOMAIN.manifest));
+      const now = Date.now();
+      res.set('Cache-Control', 'no-store').json(signDocument({
+        type: 'mcp-gateway-tool-manifest', subject: r.c.gatewayId ?? r.c.keyId, issuedAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + 300_000).toISOString(), tools,
+      }, r.c.keyId, r.keys.privateKey, DOMAIN.manifest, r.c.backend));
     });
   },
 });

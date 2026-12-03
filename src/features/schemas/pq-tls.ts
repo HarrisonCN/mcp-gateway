@@ -6,13 +6,13 @@
  */
 
 import { z } from 'zod';
+import { CLASSICAL_TLS_GROUPS, HYBRID_TLS_GROUPS } from '../../security/algorithms.js';
 
-export const GROUP = /^[A-Za-z0-9_-]+$/;
 export const PqTlsSchema = z
   .object({
     mode: z.enum(['off', 'prefer', 'require']).default('prefer'),
-    groups: z.array(z.string().regex(GROUP)).min(1).default(['X25519MLKEM768']),
-    classicalGroups: z.array(z.string().regex(GROUP)).default(['X25519', 'P-256']),
+    groups: z.array(z.enum(HYBRID_TLS_GROUPS)).min(1).default(['X25519MLKEM768']),
+    classicalGroups: z.array(z.enum(CLASSICAL_TLS_GROUPS)).default(['X25519', 'P-256']),
     servers: z.array(z.string().min(1)).default(['*']),
     certificatePolicy: z
       .object({

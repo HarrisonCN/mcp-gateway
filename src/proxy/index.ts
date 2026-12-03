@@ -254,6 +254,7 @@ export interface ProxyOptions {
   channelFactory?: ChannelFactory;
   /** 12.0: stdio isolation settings read at spawn time (`security.stdioEnvPassthrough`, config directory). */
   stdio?: () => { envPassthrough?: string[]; baseDir?: string };
+  upstreamTls?: ChannelOptions['upstreamTls'];
 }
 
 /** Client capabilities the gateway announces upstream for the relayed features. */
@@ -305,8 +306,10 @@ export class McpProxy extends EventEmitter {
     this.killGraceMs = options.killGraceMs ?? 2_000;
     this.channelFactory = options.channelFactory ?? defaultChannelFactory;
     this.stdioOptions = options.stdio;
+    this.upstreamTls = options.upstreamTls;
   }
   private readonly stdioOptions?: () => { envPassthrough?: string[]; baseDir?: string };
+  private readonly upstreamTls?: ChannelOptions['upstreamTls'];
 
   private getSpawnLock(serverId: string): Mutex {
     let lock = this.spawnLocks.get(serverId);
@@ -355,7 +358,7 @@ export class McpProxy extends EventEmitter {
 
   private _newSession(config: McpServerConfig, key?: string): Session {
     const timeout = config.timeout ?? DEFAULT_TIMEOUT_MS;
-    const options: ChannelOptions = { connectTimeoutMs: timeout, killGraceMs: this.killGraceMs, ...(this.stdioOptions?.() ?? {}) };
+    const options: ChannelOptions = { connectTimeoutMs: timeout, killGraceMs: this.killGraceMs, upstreamTls: this.upstreamTls, ...(this.stdioOptions?.() ?? {}) };
     const channel = this.channelFactory(config, options);
     const session: Session = {
       config,

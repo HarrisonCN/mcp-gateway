@@ -27,12 +27,16 @@ import { createHash, createPrivateKey, X509Certificate } from 'crypto';
 import { readFileSync } from 'fs';
 import { isAbsolute, resolve } from 'path';
 import { createRequire } from 'node:module';
-import type { Agent } from 'undici';
+import { isIP } from 'node:net';
+import { checkServerIdentity, connect, type ConnectionOptions, type TLSSocket } from 'node:tls';
+import type { ClientOptions as WebSocketOptions } from 'ws';
+import type { Agent, buildConnector } from 'undici';
 // 13.0: undici (~95 modules) is required on first use — only gateways with mTLS / PQ-TLS upstreams pay for it.
 let undiciMod: typeof import('undici') | undefined;
 const undici = (): typeof import('undici') => (undiciMod ??= createRequire(import.meta.url)('undici') as typeof import('undici'));
 import { globToRegExp } from '../utils/tool-filter.js';
 import { logger } from '../utils/logger.js';
+import { inspectHandshake, type ActivePqTlsPolicy } from './pq-transport.js';
 
 export interface MtlsIdentityConfig {
   /** PEM certificate chain (path, or inline PEM). */
@@ -65,6 +69,22 @@ export interface ServerTlsConfig {
 }
 
 export type FetchLike = typeof globalThis.fetch;
+type Upstream = { id: string; replicaOf?: string; url?: string; tls?: ServerTlsConfig; timeout?: number };
+type Handshake = ReturnType<typeof inspectHandshake>;
+type TlsObservation = {
+  origin: string;
+  at: string;
+  status: 'Verified' | 'Unknown' | 'Failed';
+  protocol: Handshake['protocol'];
+  group: Handshake['group'];
+  keyExchange: Handshake['keyExchange'];
+  certificate?: Pick<NonNullable<Handshake['certificate']>, 'keyType' | 'signature' | 'validTo'>;
+  reason?: 'classical-fallback' | 'group-unavailable' | 'handshake-failed' | 'policy-rejected';
+};
+
+/** URL hostname for dialing and certificate verification, including IPv6 literals. */
+const hostnameOf = (url: URL) => url.hostname.replace(/^\[|\]$/g, '');
+const encrypted = (url: URL) => url.protocol === 'https:' || url.protocol === 'wss:';
 
 /** Load a PEM from inline text or a file path. */
 export function loadPem(v: string, baseDir: string): string {
@@ -132,11 +152,14 @@ export class MtlsManager {
   private error?: string;
   private timer?: NodeJS.Timeout;
   private readonly peers = new Map<string, { spiffeIds: string[]; at: string }>();
+  private readonly observations = new Map<string, TlsObservation>();
+  private stopped = false;
 
   constructor(
     private readonly config: () => MtlsConfig | undefined,
     private readonly baseDir: () => string = () => process.cwd(),
     private readonly now: () => number = Date.now,
+    private readonly pqPolicy?: (server: Upstream) => ActivePqTlsPolicy | undefined,
   ) {}
 
   get enabled(): boolean {
@@ -155,7 +178,10 @@ export class MtlsManager {
       const key = loadPem(id.key, this.baseDir());
       const bundle = id.bundle ? loadPem(id.bundle, this.baseDir()) : undefined;
       const hash = createHash('sha256').update(cert).update(key).update(bundle ?? '').digest('hex');
-      if (this.material?.hash === hash) return false;
+      if (this.material?.hash === hash) {
+        this.error = undefined;
+        return false;
+      }
       const x509 = new X509Certificate(cert);
       if (!x509.checkPrivateKey(createPrivateKeyFromPem(key))) throw new Error('identity key does not match the certificate');
       const first = !this.material;
@@ -180,6 +206,7 @@ export class MtlsManager {
   }
 
   start(): void {
+    this.stopped = false;
     this.reload();
     const s = this.config()?.reloadIntervalSeconds ?? 60;
     if (this.timer || !this.enabled || s <= 0) return;
@@ -190,58 +217,172 @@ export class MtlsManager {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
-    for (const a of this.agents.values()) void a.close().catch(() => undefined);
+    this.stopped = true;
+    for (const a of this.agents.values()) void a.destroy().catch(() => undefined);
     this.agents.clear();
+    this.material = undefined;
+    this.error = undefined;
+    this.peers.clear();
+    this.observations.clear();
   }
 
-  /** Does this server use mTLS? */
-  applies(server: { id: string; url?: string; tls?: ServerTlsConfig }): boolean {
-    if (!server.url?.startsWith('https:')) return false;
-    return !!server.tls || (!!this.config()?.requireForAll && this.enabled);
+  /** Does this upstream have an mTLS or peer certificate configuration? */
+  applies(server: Upstream): boolean {
+    return !!server.url && encrypted(new URL(server.url)) && (!!server.tls || !!this.config()?.requireForAll);
   }
 
-  private agentFor(server: { id: string; url?: string; tls?: ServerTlsConfig }): Agent {
+  private transportPolicy(server: Upstream, url: URL): ActivePqTlsPolicy | undefined {
+    const policy = this.pqPolicy?.(server);
+    if (!encrypted(url)) {
+      if (policy?.mode === 'require' || server.tls) throw new Error(`TLS is required for upstream "${server.id}"`);
+      return undefined;
+    }
+    if (policy && !policy.groups) throw new Error(`No approved TLS groups are available for upstream "${server.id}"`);
+    return policy;
+  }
+
+  private connectionOptions(server: Upstream, url: URL, policy?: ActivePqTlsPolicy, recordPeer = true): ConnectionOptions {
     const tls = server.tls ?? {};
-    const groups = upstreamTlsGroups(server);
-    const key = `${server.id}\u0000${JSON.stringify(tls)}\u0000${groups ?? ''}`;
-    let agent = this.agents.get(key);
-    if (agent) return agent;
-    if (!this.material && this.enabled) this.reload();
-    const m = this.material;
-    // 10.1 hardening: fail closed. With an identity configured but not loadable, connecting anyway would
-    // drop the client certificate and fall back to the system CA store instead of the trust bundle.
-    if (this.enabled && !m) throw new Error(`mTLS identity is not loaded${this.error ? ` (${this.error})` : ''}; refusing to connect to "${server.id}" without it`);
+    const mtls = this.applies(server);
+    if (mtls && !this.material && this.enabled) this.reload();
+    const m = mtls ? this.material : undefined;
+    const required = !!this.config()?.requireForAll;
+    if ((mtls && this.enabled && !m) || (required && (!m || tls.clientCert === false))) {
+      throw new Error(`mTLS identity is not loaded or enabled for "${server.id}"`);
+    }
     const ca = tls.ca ? loadPem(tls.ca, this.baseDir()) : m?.bundle;
-    const presentCert = tls.clientCert !== false && m;
-    agent = new (undici().Agent)({
-      connect: {
-        ...(ca ? { ca } : {}),
-        ...(presentCert ? { cert: m.cert, key: m.key } : {}),
-        ...(tls.servername ? { servername: tls.servername } : {}),
-        ...(groups ? { ecdhCurve: groups } : {}),
-        rejectUnauthorized: true,
-        ...(tls.spiffeId
-          ? {
-              // Zero trust: the workload identity replaces the hostname check.
-              checkServerIdentity: (_host: string, peer: { subjectaltname?: string }) => {
-                const ids = spiffeIdsOf(peer);
-                this.peers.set(server.id, { spiffeIds: ids, at: new Date(this.now()).toISOString() });
-                // An X509-SVID carries exactly one SPIFFE ID (SPIFFE X509-SVID spec §2); refuse ambiguous certificates.
-                if (ids.length !== 1) return new Error(`peer certificate must carry exactly one SPIFFE ID (found ${ids.length})`);
-                return spiffeMatches(tls.spiffeId!, ids) ? undefined : new Error(`peer SPIFFE ID ${ids.join(', ') || '(none)'} does not match ${tls.spiffeId}`);
-              },
-            }
-          : {}),
+    const servername = tls.servername ?? hostnameOf(url);
+    return {
+      ...(ca ? { ca } : {}),
+      ...(m && tls.clientCert !== false ? { cert: m.cert, key: m.key } : {}),
+      ...(isIP(servername) ? {} : { servername }),
+      ...(policy ? { minVersion: 'TLSv1.3', ecdhCurve: policy.groups } : {}),
+      rejectUnauthorized: true,
+      checkServerIdentity: (_host, peer) => {
+        if (!tls.spiffeId) return checkServerIdentity(servername, peer);
+        const ids = spiffeIdsOf(peer);
+        if (ids.length !== 1) return new Error(`peer certificate must carry exactly one SPIFFE ID (found ${ids.length})`);
+        if (!spiffeMatches(tls.spiffeId, ids)) return new Error('peer SPIFFE ID does not match the configured identity');
+        if (recordPeer) this.peers.set(server.id, { spiffeIds: ids, at: new Date(this.now()).toISOString() });
+        return undefined;
       },
-    });
-    this.agents.set(key, agent);
-    return agent;
+    };
   }
 
-  /** `fetch` for a server's upstream requests (global fetch when mTLS does not apply). */
-  fetchFor(server: { id: string; url?: string; tls?: ServerTlsConfig }): FetchLike {
-    if (!this.applies(server)) return globalThis.fetch;
-    return (async (input: string | URL, init?: RequestInit) => undici().fetch(input as string, { ...(init as object), dispatcher: this.agentFor(server) } as never)) as unknown as FetchLike;
+  private observe(server: Upstream, origin: string, info: Omit<TlsObservation, 'origin' | 'at'>): void {
+    const previous = this.observations.get(server.id);
+    this.observations.delete(server.id);
+    this.observations.set(server.id, { origin, at: new Date(this.now()).toISOString(), ...info });
+    if (this.observations.size > 1024) this.observations.delete(this.observations.keys().next().value!);
+    if (info.reason && (previous?.origin !== origin || previous?.reason !== info.reason || previous?.group !== info.group)) {
+      logger.warn(`[${server.id}] upstream PQ TLS: ${info.reason}${info.group ? ` (${info.group})` : ''}`);
+    }
+  }
+
+  observation(server: Upstream): TlsObservation | undefined {
+    const record = this.observations.get(server.id);
+    return server.url && record?.origin === new URL(server.url).origin ? record : undefined;
+  }
+
+  private connector(server: Upstream, url: URL, policy?: ActivePqTlsPolicy): buildConnector.connector {
+    const options = this.connectionOptions(server, url, policy);
+    const dial = undici().buildConnector({ ...options, maxCachedSessions: 0, timeout: server.timeout ?? 10_000 });
+    return (target, callback) => dial({ ...target, servername: options.servername }, (err, socket) => {
+      if (err || !socket) {
+        if (policy && !this.stopped) this.observe(server, url.origin, { status: 'Failed', protocol: null, group: null, keyExchange: 'unknown', reason: 'handshake-failed' });
+        return callback(err ?? new Error('upstream TLS connection failed'), null);
+      }
+      if (this.stopped) {
+        socket.destroy();
+        return callback(new Error('upstream TLS manager stopped'), null);
+      }
+      if (policy) {
+        let evidence: Handshake;
+        try {
+          evidence = inspectHandshake(socket as TLSSocket, policy);
+        } catch {
+          this.observe(server, url.origin, { status: 'Failed', protocol: null, group: null, keyExchange: 'unknown', reason: 'policy-rejected' });
+          socket.destroy();
+          return callback(new Error('upstream TLS handshake evidence could not be verified'), null);
+        }
+        const { protocol, group, keyExchange, certificate, violations } = evidence;
+        if (violations.length) {
+          this.observe(server, url.origin, { status: 'Failed', protocol, group, keyExchange, reason: 'policy-rejected' });
+          socket.destroy();
+          return callback(new Error(`upstream TLS policy: ${violations.join('; ')}`), null);
+        }
+        this.observe(server, url.origin, {
+          status: keyExchange === 'unknown' ? 'Unknown' : 'Verified', protocol, group, keyExchange,
+          ...(certificate ? { certificate: { keyType: certificate.keyType, signature: certificate.signature, validTo: certificate.validTo } } : {}),
+          ...(keyExchange === 'classical' ? { reason: 'classical-fallback' } : {}),
+          ...(keyExchange === 'unknown' ? { reason: 'group-unavailable' } : {}),
+        });
+      }
+      callback(null, socket);
+    });
+  }
+
+  /** Each managed pool is limited to one gateway instance, upstream id, origin, and TLS policy. */
+  fetchFor(server: Upstream): FetchLike {
+    if (!server.url) return globalThis.fetch;
+    const url = new URL(server.url);
+    const policy = this.transportPolicy(server, url);
+    if (!policy && !this.applies(server)) return globalThis.fetch;
+    const key = JSON.stringify([server.id, url.origin, server.tls, server.timeout, policy]);
+    return async (input, init) => {
+      if (this.stopped) throw new Error('upstream TLS manager stopped');
+      const target = new URL(input instanceof Request ? input.url : input);
+      if (target.origin !== url.origin) throw new Error('upstream TLS request changed origin');
+      let agent = this.agents.get(key);
+      if (!agent) {
+        agent = new (undici().Agent)({ connect: this.connector(server, url, policy) });
+        this.agents.set(key, agent);
+      }
+      return undici().fetch(input as string, { ...init, redirect: 'error', dispatcher: agent } as never) as unknown as Promise<Response>;
+    };
+  }
+
+  websocketOptions(server: Upstream): WebSocketOptions | undefined {
+    if (!server.url) return undefined;
+    const url = new URL(server.url);
+    const policy = this.transportPolicy(server, url);
+    if (!policy && !this.applies(server)) return undefined;
+    if (this.stopped) throw new Error('upstream TLS manager stopped');
+    const dial = this.connector(server, url, policy);
+    return {
+      followRedirects: false,
+      // Hand the socket to HTTP only after the handshake passes the same checks as HTTP/SSE.
+      createConnection: (_options: unknown, callback: buildConnector.Callback) => {
+        dial({ hostname: hostnameOf(url), port: url.port || '443', protocol: 'https:' }, callback);
+      },
+    } as WebSocketOptions;
+  }
+
+  /** Probe uses the same trust roots and endpoint identity as the live transport, without HTTP credentials. */
+  async probeFor(server: Upstream, policy: ActivePqTlsPolicy): Promise<Handshake> {
+    if (!server.url || !policy.groups || this.stopped) throw new Error('TLS probe is unavailable');
+    const url = new URL(server.url);
+    if (!encrypted(url)) throw new Error('TLS probe requires an encrypted URL');
+    const options = this.connectionOptions(server, url, policy, false);
+    return new Promise((resolve, reject) => {
+      const socket = connect({ ...options, host: hostnameOf(url), port: Number(url.port || 443) });
+      const timer = setTimeout(() => socket.destroy(new Error('TLS probe timed out')), 5000);
+      timer.unref();
+      socket.once('error', reject);
+      socket.once('close', () => {
+        clearTimeout(timer);
+        reject(new Error('TLS probe connection closed'));
+      });
+      socket.once('secureConnect', () => {
+        try {
+          resolve(inspectHandshake(socket, policy));
+        } catch (error) {
+          reject(error);
+        } finally {
+          socket.destroy();
+        }
+      });
+    });
   }
 
   status(): { enabled: boolean; identity?: IdentityStatus; peers: Array<{ server: string; spiffeIds: string[]; at: string }> } {
@@ -271,31 +412,4 @@ export class MtlsManager {
 
 function createPrivateKeyFromPem(pem: string) {
   return createPrivateKey(pem);
-}
-
-/** Process-wide hook used by the HTTP transports (set by the gateway). */
-let current: MtlsManager | undefined;
-export function setUpstreamTls(m: MtlsManager | undefined): void {
-  current = m;
-}
-export function upstreamFetch(server: { id: string; url?: string; tls?: ServerTlsConfig }): FetchLike {
-  if (current?.applies(server)) return current.fetchFor(server);
-  const groups = upstreamTlsGroups(server);
-  if (!groups) return globalThis.fetch;
-  let agent = groupAgents.get(groups);
-  if (!agent) groupAgents.set(groups, (agent = new (undici().Agent)({ connect: { ecdhCurve: groups } })));
-  const dispatcher = agent;
-  return ((input: string | URL, init?: RequestInit) => undici().fetch(input as string, { ...(init as object), dispatcher } as never)) as unknown as FetchLike;
-}
-
-/** TLS key-exchange groups for upstream HTTPS connections (9.7 post-quantum TLS), e.g. `X25519MLKEM768:X25519`. */
-let groupsFor: ((server: { id: string; url?: string }) => string | undefined) | undefined;
-const groupAgents = new Map<string, Agent>();
-export function setUpstreamTlsGroups(fn: ((server: { id: string; url?: string }) => string | undefined) | undefined): void {
-  groupsFor = fn;
-  for (const a of groupAgents.values()) void a.close().catch(() => {});
-  groupAgents.clear();
-}
-export function upstreamTlsGroups(server: { id: string; url?: string }): string | undefined {
-  return server.url?.startsWith('https:') ? groupsFor?.(server) : undefined;
 }

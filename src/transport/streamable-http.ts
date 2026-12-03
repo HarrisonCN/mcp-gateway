@@ -19,7 +19,6 @@
  * @module transport/streamable-http
  */
 
-import { upstreamFetch } from '../security/mtls.js';
 import type { McpServerConfig } from '../utils/types.js';
 import { logger } from '../utils/logger.js';
 import {
@@ -40,6 +39,7 @@ export class StreamableHttpChannel implements UpstreamChannel {
 
   private readonly url: URL;
   private readonly headers: Record<string, string>;
+  private readonly fetch: typeof globalThis.fetch;
   private sessionId?: string;
   private protocolVersion?: string;
   private closed = false;
@@ -60,6 +60,7 @@ export class StreamableHttpChannel implements UpstreamChannel {
     if (!config.url) throw new Error(`Server "${config.id}" has no url configured`);
     this.url = new URL(config.url);
     this.headers = expandRecord(config.headers);
+    this.fetch = options.upstreamTls?.fetchFor(config) ?? globalThis.fetch;
   }
 
   async start(): Promise<void> {
@@ -94,7 +95,7 @@ export class StreamableHttpChannel implements UpstreamChannel {
 
     let res: Response;
     try {
-      res = await upstreamFetch(this.config)(this.url, {
+      res = await this.fetch(this.url, {
         method: 'POST',
         headers: this.requestHeaders({
           'Content-Type': 'application/json',
@@ -188,7 +189,7 @@ export class StreamableHttpChannel implements UpstreamChannel {
     void (async () => {
       let res: Response;
       try {
-        res = await upstreamFetch(this.config)(this.url, {
+        res = await this.fetch(this.url, {
           method: 'GET',
           headers: this.requestHeaders({ Accept: 'text/event-stream', ...(this.lastEventId ? { 'Last-Event-ID': this.lastEventId } : {}) }),
           redirect: 'error',
@@ -252,7 +253,7 @@ export class StreamableHttpChannel implements UpstreamChannel {
     if (!this.sessionId || this.loss) return;
     // Politely end the session; servers may answer 405 if they do not support it.
     try {
-      const res = await upstreamFetch(this.config)(this.url, {
+      const res = await this.fetch(this.url, {
         method: 'DELETE',
         headers: this.requestHeaders(),
         redirect: 'error',

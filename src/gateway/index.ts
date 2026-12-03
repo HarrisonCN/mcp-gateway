@@ -64,7 +64,9 @@ import { UsageMeter } from './usage.js';
 import { membershipsOf, resolveTenant } from '../auth/tenants.js';
 import { Catalog, InstalledServers, buildServerConfig, type InstallRequest } from '../catalog/index.js';
 import { ChainService } from '../orchestration/service.js';
-import { MtlsManager, setUpstreamTls } from '../security/mtls.js';
+import { MtlsManager } from '../security/mtls.js';
+import { compilePqTls } from '../security/pq-transport.js';
+import { PqTlsSchema } from '../features/schemas/pq-tls.js';
 import { CostLedger, costsRouter } from '../costs/index.js';
 import { PluginHost, type GatewayPlugin, type PluginSource } from '../plugins/index.js';
 import { PROTECTED_RESOURCE_METADATA_PATH, protectedResourceMetadata } from '../auth/oauth.js';
@@ -184,8 +186,8 @@ export class Gateway {
   private stateStore?: StateStore;
   private tracer: Tracer = NOOP_TRACER;
   private invoker?: ToolInvoker;
-  /** 4.5: upstream mTLS / SPIFFE identity. */
-  readonly mtls = new MtlsManager(() => this.config.mtls, () => this.config.configDir ?? process.cwd());
+  /** Per-gateway upstream TLS policy, SPIFFE identity and connection pools. */
+  readonly mtls: MtlsManager;
   /** 4.3: cost accounting and budgets. */
   readonly costs = new CostLedger(() => this.cfgNow().costs);
   /** 4.2: tool chains. */
@@ -219,7 +221,12 @@ export class Gateway {
     this.registry = new ServerRegistry(config.health?.intervalMs ?? 30_000);
     this.toolDescriptions = new ToolDescriptionGuard(() => this.cfgNow().policy?.toolDescriptions);
     this.registry.setToolGuard((serverId, tools) => this.toolDescriptions.apply(serverId, tools));
-    this.proxy = new McpProxy({ stdio: () => ({ envPassthrough: this.config.security?.stdioEnvPassthrough, baseDir: this.config.configDir }) });
+    const pq = config.postQuantumTls && PqTlsSchema.parse(config.postQuantumTls);
+    this.mtls = new MtlsManager(() => this.config.mtls, () => this.config.configDir ?? process.cwd(), Date.now, compilePqTls(pq));
+    this.proxy = new McpProxy({
+      upstreamTls: this.mtls,
+      stdio: () => ({ envPassthrough: this.config.security?.stdioEnvPassthrough, baseDir: this.config.configDir }),
+    });
     this.metrics = new MetricsCollector(config.monitor);
     this.portal = new PortalStore(() => this.config.portal, {
       baseDir: () => this.config.configDir,
@@ -275,11 +282,6 @@ export class Gateway {
     if (insecure) throw new Error(insecure);
     this.started = true;
     logger.setLevel(this.config.logLevel ?? 'info');
-    if (this.config.mtls) {
-      this.mtls.start();
-      setUpstreamTls(this.mtls);
-    }
-
     this.stateStore = this.options.stateStore ?? createStateStore(this.config.state, this.config.configDir ?? process.cwd());
     const shared = this.stateStore.kind === 'memory' ? undefined : { store: this.stateStore, failureMode: this.config.state?.failureMode };
     if (shared) {
@@ -301,6 +303,7 @@ export class Gateway {
       if (!this.options.stateStore) await this.stateStore.close().catch(() => undefined);
       throw err;
     }
+    this.mtls.start();
     if (this.plugins.size > 0) logger.info(`Plugins: ${this.plugins.list().map((p) => p.name).join(', ')}`);
     // 13.2.0: generation 1 = the config the gateway started with, with its plugin instances.
     this.gens = new Generations(this.snapshot());
@@ -596,6 +599,8 @@ export class Gateway {
         context: {
           instanceScope: this.instanceScope,
           config: () => this.config,
+          upstreamTls: this.mtls,
+          upstreamServers: () => this.registry.getAllServers(),
           tools: () => this.registry.getAllTools(),
           invoke: (serverId, name, args, principal, clientId) =>
             this.invoker!.invoke({ serverId, name, kind: 'tool', method: 'tools/call', params: args, clientId: clientId ?? principal?.id ?? 'feature', principal, via: 'rest', timeoutMs: this.registry.getServer(serverId)?.timeout }),
@@ -1094,11 +1099,10 @@ export class Gateway {
     }
     this.router?.close();
     this.secrets.stopRotation();
-    this.mtls.stop();
-    setUpstreamTls(undefined);
     this.federation?.stop();
     await this.gens.drainAll();
     await this.proxy.disconnectAll();
+    this.mtls.stop();
     if (this.stateStore && !this.options.stateStore) await this.stateStore.close().catch(() => undefined);
     await this.tracer.shutdown().catch(() => undefined);
   }
@@ -1112,7 +1116,7 @@ export class Gateway {
    *    `security` (headers, trustProxy, ipAllowlist, allowedHosts,
    *    dnsRebindingProtection, body / argument limits, lockout, redaction)
    *    take effect immediately.
-   * port, host, monitor.retentionHours, health and controlPlane
+   * port, host, monitor.retentionHours, health, controlPlane and upstream TLS policy
    * still require a restart.
    */
   async reload(next: GatewayConfig): Promise<void> {
@@ -1139,6 +1143,15 @@ export class Gateway {
     await this.reloadLock.runExclusive(async () => {
       if (this.stopping) return;
       const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+      const normalizedPq = (cfg: GatewayConfig) => {
+        const p = cfg.postQuantumTls && PqTlsSchema.parse(cfg.postQuantumTls);
+        return p?.mode === 'off' ? undefined : p;
+      };
+      if (!same(normalizedPq(this.config), normalizedPq(next)) || !same(this.config.mtls, next.mtls) ||
+          ((next.mtls || [...this.registry.getAllServers(), ...next.servers].some((s) => s.tls?.ca)) &&
+            (next.configDir ?? this.config.configDir) !== this.config.configDir)) {
+        throw new Error('Upstream TLS policy changes require a gateway restart');
+      }
       const key = (s: McpServerConfig) => JSON.stringify(s);
       const current = new Map(expandReplicas(this.withInstalled(this.config.servers)).filter((s) => s.enabled !== false).map((s) => [s.id, s]));
       const wanted = new Map(expandReplicas(this.withInstalled(next.servers)).filter((s) => s.enabled !== false).map((s) => [s.id, s]));
@@ -1155,7 +1168,6 @@ export class Gateway {
       const prevPolicy = this.config.policy;
       const prevPlugins = this.config.plugins;
       const prevTrust = this.config.pluginTrust;
-      const prevMtls = this.config.mtls;
       const prevCache = this.config.cache;
       const prevSecrets = this.config.secrets;
       const prevFederation = this.config.federation;
@@ -1256,7 +1268,6 @@ export class Gateway {
       const txn = this.featureRouter?.begin();
       let pluginsBefore: GatewayPlugin[] | undefined;
       const installed: Array<{ prepared: PreparedSession; old?: RetiredSession; oldConfig?: McpServerConfig; oldTools: ReturnType<ServerRegistry['getTools']>; oldCatalog: ReturnType<ServerRegistry['getCatalog']> }> = [];
-      let rolledMtls = false;
       try {
         fault('commit:router');
         // Router-level settings (auth may be rejected and kept; the router logs that).
@@ -1343,15 +1354,6 @@ export class Gateway {
           this.federation?.start();
           applied.push('federation');
         }
-        if (!same(prevMtls, next.mtls)) {
-          rolledMtls = true;
-          this.mtls.stop();
-          if (next.mtls) {
-            this.mtls.start();
-            setUpstreamTls(this.mtls);
-          } else setUpstreamTls(undefined);
-          applied.push('mtls');
-        }
         if (!same(prevSecrets, next.secrets)) {
           this.secrets.configure();
           this.startSecretRotation();
@@ -1430,13 +1432,6 @@ export class Gateway {
           this.invoker?.refreshPolicy();
           this.mcp?.refreshClients();
           if (!same(prevFederation, next.federation)) this.federation?.refreshPeers();
-          if (rolledMtls) {
-            this.mtls.stop();
-            if (prevConfig.mtls) {
-              this.mtls.start();
-              setUpstreamTls(this.mtls);
-            } else setUpstreamTls(undefined);
-          }
           if (!same(prevSecrets, next.secrets)) {
             this.secrets.configure();
             this.startSecretRotation();

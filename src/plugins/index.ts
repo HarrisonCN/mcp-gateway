@@ -367,11 +367,12 @@ export interface VerifiedArtifact {
 export async function verifySignature(cfg: PluginConfig, baseDir: string, trust?: PluginTrustConfig): Promise<VerifiedArtifact | undefined> {
   const t = PluginTrustSchema.parse(trust ?? {});
   const spec = cfg.component ?? cfg.module;
-  if (!spec || (!t.keys.length && !t.requireSigned)) return undefined;
+  const requireSigned = t.requireSigned || t.requirePostQuantum;
+  if (!spec || (!t.keys.length && !requireSigned)) return undefined;
   const label = cfg.name ?? spec;
   const isPath = !!cfg.component || spec.startsWith('.') || isAbsolute(spec);
   if (!isPath) {
-    if (t.requireSigned) throw new Error(`Plugin "${label}": pluginTrust.requireSigned refuses package-name modules — install a signed file (mcp-gateway plugin verify)`);
+    if (requireSigned) throw new Error(`Plugin "${label}": plugin signature policy refuses package-name modules — install a signed file (mcp-gateway plugin verify)`);
     return undefined;
   }
   const file = resolve(baseDir, spec);
@@ -380,8 +381,8 @@ export async function verifySignature(cfg: PluginConfig, baseDir: string, trust?
   try {
     sig = JSON.parse(await readFile(sigFile, 'utf8'));
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`Plugin "${label}": unreadable signature ${sigFile}: ${(e as Error).message}`);
-    if (t.requireSigned) throw new Error(`Plugin "${label}" is not signed (no ${sigFile}) and pluginTrust.requireSigned is on`);
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`Plugin "${label}": unreadable signature file ${sigFile}`);
+    if (requireSigned) throw new Error(`Plugin "${label}" is not signed (no ${sigFile}); plugin signature policy requires a signature`);
     return undefined;
   }
   // 13.3.0: loaded only when a signature is actually checked (keeps @noble/* out of the default startup)

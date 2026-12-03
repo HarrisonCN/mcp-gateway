@@ -426,18 +426,192 @@
           ]
         },
         "pqIdentity": {
-          "$comment": "unchanged from schema v11 (validated by the runtime schema)",
-          "type": [
-            "object",
-            "array"
-          ]
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "keyFile": {
+              "type": "string",
+              "minLength": 1
+            },
+            "keyId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "backend": {
+              "default": "auto",
+              "type": "string",
+              "enum": [
+                "auto",
+                "native"
+              ]
+            },
+            "gatewayId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "validityDays": {
+              "default": 90,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3650
+            },
+            "toolManifest": {
+              "default": true,
+              "type": "boolean"
+            },
+            "auditLog": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "dir": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "maxEntries": {
+                  "default": 50000,
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 1000000
+                },
+                "checkpointEvery": {
+                  "default": 100,
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000000
+                },
+                "checkpointSeconds": {
+                  "default": 300,
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 86400
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "keyFile",
+            "keyId"
+          ],
+          "additionalProperties": false
         },
         "pqTls": {
-          "$comment": "unchanged from schema v11 (validated by the runtime schema)",
-          "type": [
-            "object",
-            "array"
-          ]
+          "type": "object",
+          "properties": {
+            "mode": {
+              "default": "prefer",
+              "type": "string",
+              "enum": [
+                "off",
+                "prefer",
+                "require"
+              ]
+            },
+            "groups": {
+              "default": [
+                "X25519MLKEM768"
+              ],
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "X25519MLKEM768",
+                  "SecP256r1MLKEM768",
+                  "SecP384r1MLKEM1024"
+                ]
+              }
+            },
+            "classicalGroups": {
+              "default": [
+                "X25519",
+                "P-256"
+              ],
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "X25519",
+                  "X448",
+                  "P-256",
+                  "P-384",
+                  "P-521",
+                  "prime256v1",
+                  "secp256r1",
+                  "secp384r1",
+                  "secp521r1",
+                  "ffdhe2048",
+                  "ffdhe3072",
+                  "ffdhe4096",
+                  "ffdhe6144",
+                  "ffdhe8192"
+                ]
+              }
+            },
+            "servers": {
+              "default": [
+                "*"
+              ],
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "certificatePolicy": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "minRsaBits": {
+                  "default": 3072,
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 9007199254740991
+                },
+                "allowedKeyTypes": {
+                  "default": [
+                    "ec",
+                    "ed25519",
+                    "ed448",
+                    "rsa",
+                    "rsa-pss",
+                    "ml-dsa"
+                  ],
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "ec",
+                      "ed25519",
+                      "ed448",
+                      "rsa",
+                      "rsa-pss",
+                      "ml-dsa"
+                    ]
+                  }
+                },
+                "maxValidityDays": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "rejectSha1": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
         },
         "privacy": {
           "$comment": "unchanged from schema v11 (validated by the runtime schema)",

@@ -123,12 +123,12 @@ real-world use than the core; test them in your environment before relying on on
 **Experimental** — [confidential computing / TEE attestation](docs/guides/confidential.md),
 [post-quantum TLS](docs/guides/pq-tls.md), [edge autonomy](docs/guides/edge-autonomy.md),
 [privacy computing](docs/guides/privacy.md) and [post-quantum identity](docs/guides/pq-identity.md). `validate`,
-startup and `GET /api/v1/security` print an EXPERIMENTAL notice when one is enabled; each guide lists what it does
-**not** do.
+startup and `GET /api/v1/security` identify enabled experimental modules. The post-quantum foundation documents
+the runtime evidence, migration steps and trust boundaries. [Post-quantum security foundation](docs/v18/security-foundation.md)
 
 ## Quick start
 
-Requires Node.js 22 or newer.
+Requires Node.js 24 or newer.
 
 ### npm / npx
 

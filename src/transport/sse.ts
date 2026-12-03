@@ -17,7 +17,6 @@
  * @module transport/sse
  */
 
-import { upstreamFetch } from '../security/mtls.js';
 import type { McpServerConfig } from '../utils/types.js';
 import { logger } from '../utils/logger.js';
 import { errMessage, expandRecord, type ChannelOptions, type JsonRpcMessage, type UpstreamChannel } from './channel.js';
@@ -30,6 +29,7 @@ export class SseChannel implements UpstreamChannel {
 
   private readonly url: URL;
   private readonly headers: Record<string, string>;
+  private readonly fetch: typeof globalThis.fetch;
   private readonly abort = new AbortController();
   private endpoint?: URL;
   private closed = false;
@@ -42,6 +42,7 @@ export class SseChannel implements UpstreamChannel {
     if (!config.url) throw new Error(`Server "${config.id}" has no url configured`);
     this.url = new URL(config.url);
     this.headers = expandRecord(config.headers);
+    this.fetch = options.upstreamTls?.fetchFor(config) ?? globalThis.fetch;
   }
 
   async start(): Promise<void> {
@@ -71,7 +72,7 @@ export class SseChannel implements UpstreamChannel {
   private async openStream(onEndpoint: () => void, onFail: (err: Error) => void): Promise<void> {
     let res: Response;
     try {
-      res = await upstreamFetch(this.config)(this.url, {
+      res = await this.fetch(this.url, {
         method: 'GET',
         headers: { ...this.headers, Accept: 'text/event-stream', 'Cache-Control': 'no-cache' },
         signal: this.abort.signal,
@@ -129,7 +130,7 @@ export class SseChannel implements UpstreamChannel {
 
   async send(message: JsonRpcMessage): Promise<void> {
     if (this.closed || this.lost || !this.endpoint) throw new Error('SSE channel is not connected');
-    const res = await upstreamFetch(this.config)(this.endpoint, {
+    const res = await this.fetch(this.endpoint, {
       method: 'POST',
       headers: { ...this.headers, 'Content-Type': 'application/json' },
       body: JSON.stringify(message),

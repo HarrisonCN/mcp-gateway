@@ -9,7 +9,7 @@
 
 import { V12_SECTION_RENAMES, type ModuleCapability } from '../config/v12-deprecations.js';
 import express, { type Request, type RequestHandler, type Router } from 'express';
-import type { GatewayConfig, ToolInfo, RequestMetric, ProxyResponse } from '../utils/types.js';
+import type { GatewayConfig, McpServerConfig, ToolInfo, RequestMetric, ProxyResponse } from '../utils/types.js';
 import { VERSION } from '../utils/version.js';
 import { logger } from '../utils/logger.js';
 import { clientPrincipal, type Principal } from '../auth/authorizer.js';
@@ -21,6 +21,9 @@ export type { Principal };
 export interface FeatureContext {
   config: () => GatewayConfig;
   tools: () => ToolInfo[];
+  /** Gateway-owned upstream TLS diagnostics. */
+  upstreamTls?: Pick<import('../security/mtls.js').MtlsManager, 'observation' | 'probeFor'>;
+  upstreamServers?: () => McpServerConfig[];
   /**
    * Call a tool through the full invoker pipeline (authorization, policy, cache, costs, audit). 11.1: `principal` is
    * required — it is authorized by the gateway's single authorization point (use {@link principalOf} for the request's
@@ -154,7 +157,7 @@ export const principalOf = (req: Request): Principal => clientPrincipal(clientId
 
 const registry: FeatureModule[] = [];
 
-/** Top-level config sections owned by feature modules; all hot reload (5.2+). */
+/** Top-level config sections used by feature modules. */
 export const FEATURE_CONFIG_KEYS = ['regions', 'edgeFleet', 'pluginTrust', 'marketplace', 'sessions', 'dlp', 'adaptive', 'apiUpstreams', 'genaiTelemetry', 'identity', 'policyShadow', 'anomaly', 'billing', 'console', 'sanitize', 'semanticCache', 'rollouts', 'offline', 'approvalFlows', 'complianceReports', 'agentIdentity', 'a2aFederation', 'debugSessions', 'costAdvisor', 'blueGreen', 'dataLineage', 'configAssistant', 'chaos', 'multimodal', 'edgeRuntime', 'confidential', 'toolRegistry', 'sla', 'selfHealing', 'postQuantumTls', 'ecosystem', 'policyEngine', 'timeTravel', 'realtimeBudgets', 'taskGraphs', 'edgeAutonomy', 'privacy', 'pqIdentity'] as const satisfies ReadonlyArray<keyof GatewayConfig>;
 
 /**

@@ -12,6 +12,7 @@ export const PqIdentitySchema = z
     enabled: z.boolean().default(true),
     keyFile: z.string().min(1),
     keyId: z.string().min(1).max(128),
+    backend: z.enum(['auto', 'native']).default('auto'),
     gatewayId: z.string().min(1).optional(),
     validityDays: z.number().int().min(1).max(3650).default(90),
     toolManifest: z.boolean().default(true),
