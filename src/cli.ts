@@ -863,6 +863,44 @@ pluginCmd
 // ─── post-quantum keys (10.8, EXPERIMENTAL) ──────────────────────────────────
 
 const pqCmd = program.command('pq').description('Post-quantum (ML-DSA) hybrid keys — EXPERIMENTAL');
+pqCmd.command('audit').description('Offline post-quantum audit operations')
+  .command('verify <checkpoints>')
+  .description('Verify v2 checkpoints against independently pinned public trust and optional anchors')
+  .requiredOption('--trust <file>', 'Trusted public snapshot JSON')
+  .requiredOption('--trust-sha256 <hex>', 'Expected SHA-256 from an independent channel')
+  .requiredOption('--stream <id>', 'Expected stream')
+  .requiredOption('--instance <id>', 'Expected gateway instance')
+  .requiredOption('--domain <id>', 'Expected trust domain')
+  .requiredOption('--subject <id>', 'Expected signer subject')
+  .option('--tenant <id>', 'Expected tenant; omit for an instance-wide stream')
+  .option('--anchors <file>', 'Independent anchor JSON')
+  .option('--anchors-sha256 <hex>', 'Expected SHA-256 of independent anchor file')
+  .option('--native', 'Require the qualified native ML-DSA provider')
+  .option('--json', 'Print JSON')
+  .action(async (file: string, opts) => {
+    const { readBoundedJson } = await import('./security/trusted-input.js');
+    const { TrustStore } = await import('./security/trust-store.js');
+    const { verifyCheckpointsV2 } = await import('./security/audit-checkpoints.js');
+    try {
+      if ((opts.anchors === undefined) !== (opts.anchorsSha256 === undefined)) throw new Error('Provide both anchor options together');
+      const trust = new TrustStore(readBoundedJson(opts.trust, 10 * 1024 * 1024, opts.trustSha256), 1);
+      const result = verifyCheckpointsV2(readBoundedJson(file, 2 * 1024 * 1024), trust, {
+        stream: opts.stream, instance: opts.instance, domain: opts.domain, subject: opts.subject, tenant: opts.tenant ?? null,
+      }, {
+        independentlyWitnessed: opts.anchors === undefined ? undefined : readBoundedJson(opts.anchors, 64 * 1024, opts.anchorsSha256),
+        backend: opts.native ? 'native' : 'auto',
+      });
+      if (opts.json) console.log(JSON.stringify(result));
+      else if (result.ok) console.log(`Checkpoints verified through ${result.verifiedThrough}; log completeness unknown`);
+      else logger.error(result.problem);
+      if (!result.ok) process.exitCode = 1;
+    } catch {
+      // Do not echo arbitrary JSON, filesystem paths, or key bytes.
+      if (opts.json) console.log(JSON.stringify({ ok: false, problem: 'InvalidInput', logCompleteness: 'Unknown' }));
+      else logger.error('Cannot verify: invalid input, unreadable file, or SHA-256 pin mismatch');
+      process.exitCode = 1;
+    }
+  });
 pqCmd
   .command('keygen')
   .description('Generate an Ed25519 + ML-DSA hybrid key (features.pqIdentity.keyFile, plugin sign --pq-key)')

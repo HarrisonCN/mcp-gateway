@@ -55,7 +55,7 @@ certificate rollover is required.
 ## Operator evidence
 
 - `GET /api/v1/admin/pq-tls` returns the configured mode, locally supported groups, the offered list, and the latest
-  observed application connection per matching TLS upstream. A `Verified` connection includes the actual protocol,
+  currently usable observed application connection per matching TLS upstream. Evidence expires at the earlier of five minutes or certificate expiry and is invalidated on socket close or identity rotation. When unavailable it is Unknown; a probe is separate and does not replace live evidence. A `Verified` connection includes the actual protocol,
   group, key-exchange family and leaf certificate metadata. `Failed` reports a handshake or policy refusal.
 - `POST /api/v1/admin/pq-tls/probe` accepts `{ "server": "search" }` or probes the matching upstreams sequentially
   when given an empty object. It makes fresh connections using the same CA, peer name or SPIFFE ID and optional
