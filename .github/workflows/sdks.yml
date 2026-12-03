@@ -18,7 +18,9 @@ concurrency:
 jobs:
   python:
     name: Python ${{ matrix.python }}
-    runs-on: ubuntu-latest
+    # Prebuilt Python 3.9 is not published for Ubuntu 26.04 (the current ubuntu-latest), so
+    # the 3.9 leg runs on 24.04 to keep testing the oldest version in requires-python.
+    runs-on: ${{ matrix.python == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
