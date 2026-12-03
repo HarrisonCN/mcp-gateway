@@ -56,3 +56,6 @@ witness artifacts cause rejection, not fallback to legacy file trust. A valid wi
 of when a historical checkpoint was signed: the audit verifier separately requires an exact checkpoint observation for
 historical-only keys. Stable release gates remain open: dedicated hardware soak, equivalent-hardware benchmarks and
 independent security review.
+
+See [Phase V durable trust hardening](security-fabric-phase5.md) for the updated
+SQLite recovery assumptions, canonical storage rules, and current limits.

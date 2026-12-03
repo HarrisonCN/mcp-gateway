@@ -79,3 +79,6 @@ The bounded SQLite public trust history uses SHA-256 snapshot pins and separatel
 The witness key and current receipt pin must come from outside the DB's recovery boundary. This local offline path
 adds no operational gateway signer or distributed revocation and does not claim PQ authentication of the witness.
 See [operator requirements and limits](../v18/security-trust-phase4.md).
+
+[Phase V hardening](../v18/security-fabric-phase5.md) authenticates the canonical bytes stored in each revision.
+Receipt v1 and its signature context are unchanged; they still do not provide network freshness.

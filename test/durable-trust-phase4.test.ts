@@ -1,6 +1,6 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -9,6 +9,7 @@ import { trustReceiptSigningBytes } from '../src/security/trust-witness.js';
 import type { TrustSnapshot } from '../src/security/trust-store.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { checkpointDigest, signCheckpointV2, verifyCheckpointsV2 } from '../src/security/audit-checkpoints.js';
+import { loadSqlite } from '../src/monitor/audit.js';
 
 const witness = generateKeyPairSync('ed25519');
 const authority = {
@@ -87,6 +88,49 @@ describe.skipIf(process.platform === 'win32')('Phase IV real SQLite durable trus
     expect(inspectDurableTrust(file, authority, receipt(one, null)).revision).toBe(1);
     const two = snap(2);
     expect(applyDurableTrust(file, authority, two, receipt(two, one)).revision).toBe(2);
+  });
+
+  it('refuses unsupported journal modes for both inspection and update', () => {
+    const file = join(folder(), 'trust.sqlite'), one = snap(1), two = snap(2);
+    create(file);
+    const db = new (loadSqlite()!.DatabaseSync)(file);
+    try { db.exec('PRAGMA journal_mode=WAL'); }
+    finally { db.close(); }
+    expect(() => inspectDurableTrust(file, authority, receipt(one, null))).toThrow('journal mode');
+    expect(() => applyDurableTrust(file, authority, two, receipt(two, one))).toThrow('journal mode');
+  });
+
+  it('refuses non-private sidecars while preserving the database and neighboring files', () => {
+    const dir = folder(), file = join(dir, 'trust.sqlite'), journal = file + '-journal';
+    const nearby = join(dir, 'other');
+    const first = receipt(snap(1), null);
+    writeFileSync(nearby, 'not a journal', { mode: 0o600 });
+    writeFileSync(file + '-wal', '', { mode: 0o600 });
+    expect(() => create(file)).toThrow('WAL sidecar');
+    expect(existsSync(file)).toBe(false);
+    rmSync(file + '-wal');
+    create(file);
+    symlinkSync(nearby, journal);
+    expect(() => inspectDurableTrust(file, authority, first)).toThrow('rollback journal');
+    rmSync(journal);
+    linkSync(nearby, journal);
+    expect(() => inspectDurableTrust(file, authority, first)).toThrow('rollback journal');
+    rmSync(journal);
+    writeFileSync(journal, '', { mode: 0o644 });
+    chmodSync(journal, 0o644);
+    expect(() => inspectDurableTrust(file, authority, first)).toThrow('rollback journal');
+    rmSync(journal);
+    expect(statSync(nearby).nlink).toBe(1);
+    expect(inspectDurableTrust(file, authority, first).revision).toBe(1);
+  });
+
+  it.each(['snapshot', 'receipt'] as const)('rejects non-canonical stored %s text', (column) => {
+    const file = join(folder(), 'trust.sqlite'), one = snap(1);
+    create(file);
+    const db = new (loadSqlite()!.DatabaseSync)(file);
+    try { db.exec(`UPDATE trust_revisions SET ${column} = ' ' || ${column}`); }
+    finally { db.close(); }
+    expect(() => inspectDurableTrust(file, authority, receipt(one, null))).toThrow('authenticated canonical form');
   });
 
   it('admits only one of two concurrent signed successors from separate processes', async () => {
