@@ -39,6 +39,7 @@ type History = {
   store: TrustStore;
   snapshot: TrustSnapshot;
   receipt: TrustReceipt;
+  previousReceipt?: TrustReceipt;
   bytes: number;
 };
 type Outcome = { store: TrustStore; revision: number; snapshotDigest: string; witnessId: string };
@@ -138,7 +139,7 @@ function readHistory(db: SqliteDatabase, authority: TrustWitnessPin, now: number
       history = { store: new TrustStore(snapshot, 1, { requireKnownActivation: true }), receipt, snapshot, bytes: total };
     } else {
       checkSuccessor(history, snapshot, receipt);
-      history = { store: history.store, receipt, snapshot, bytes: total };
+      history = { store: history.store, previousReceipt: history.receipt, receipt, snapshot, bytes: total };
     }
   }
   return history;
@@ -148,20 +149,27 @@ const outcome = ({ store, receipt }: History): Outcome => ({
   store, revision: receipt.payload.revision, snapshotDigest: receipt.payload.snapshotDigest, witnessId: receipt.payload.witnessId,
 });
 
-/** Read against the exact externally pinned current receipt, not any valid receipt found in the database. */
-export function inspectDurableTrust(path: string, authority: TrustWitnessPin, inputReceipt: unknown): Outcome {
+/** Authenticated local history only. This does not establish current authority or freshness. */
+export function readDurableTrustHead(path: string, authority: TrustWitnessPin) {
   const now = Date.now();
-  const expected = verifyTrustReceipt(inputReceipt, authority, now);
   const db = openDb(databasePath(path, false));
   try {
     db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=1000');
     requireRollbackJournal(db);
     db.exec('PRAGMA query_only=ON; BEGIN');
     const current = readHistory(db, authority, now);
-    if (!current || canonical(current.receipt) !== canonical(expected)) throw new Error('Database does not match the independently pinned current receipt');
+    if (!current) throw new Error('Missing witnessed genesis');
     db.exec('COMMIT');
-    return outcome(current);
+    return current;
   } finally { db.close(); }
+}
+
+/** Read against the exact externally pinned current receipt, not any valid receipt found in the database. */
+export function inspectDurableTrust(path: string, authority: TrustWitnessPin, inputReceipt: unknown): Outcome {
+  const expected = verifyTrustReceipt(inputReceipt, authority);
+  const current = readDurableTrustHead(path, authority);
+  if (canonical(current.receipt) !== canonical(expected)) throw new Error('Database does not match the independently pinned current receipt');
+  return outcome(current);
 }
 
 /** Install exactly one externally signed successor under SQLite's single-host write lock. */
