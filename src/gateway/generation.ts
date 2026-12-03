@@ -26,14 +26,17 @@ export interface ConfigGeneration {
   readonly config: Readonly<GatewayConfig>;
   /** Enabled server configs registered under this generation (replicas and catalog installs included), by id. */
   readonly servers: ReadonlyMap<string, Readonly<McpServerConfig>>;
+  /** Revision of the upstream TLS settings used by remote sessions in this generation. */
+  readonly upstreamTlsRevision?: number;
   /** Plugin instances active in this generation (hook order). */
   readonly plugins: readonly GatewayPlugin[];
   readonly committedAt: string;
 }
 
 /** Identity of a server config: the session of a pinned call must have been opened with exactly this config. */
-export function serverKey(s: McpServerConfig | undefined): string | undefined {
-  return s ? JSON.stringify(s) : undefined;
+export function serverKey(s: McpServerConfig | undefined, tlsRevision = 0): string | undefined {
+  if (!s) return undefined;
+  return JSON.stringify(s.transport !== 'stdio' && tlsRevision !== 0 ? [s, tlsRevision] : s);
 }
 
 const isPlain = (v: unknown): v is Record<string, unknown> => {
@@ -135,13 +138,26 @@ export class Generations {
    * Run `fn` once generation `id` is retired (not current and no pinned call left) — immediately when it already
    * is. Used for resources that pinned calls may still need: replaced upstream sessions, replaced plugins.
    */
-  onRetire(id: number, fn: () => void | Promise<void>): void {
-    const s = this.slots.get(id);
+  onRetire(id: number | undefined, fn: () => void | Promise<void>): void {
+    const s = id === undefined ? undefined : this.slots.get(id);
     if (!s || s.retired) {
       void Promise.resolve().then(fn).catch((err) => logger.warn(`retire hook failed: ${err instanceof Error ? err.message : String(err)}`));
       return;
     }
     s.hooks.push(fn);
+  }
+
+  /** Retire TLS resources after every pinned generation sharing the old transport policy has drained. */
+  onTlsRetire(revision: number, fn: () => void | Promise<void>): void {
+    const ids = [...this.slots.values()].filter(({ gen }) => (gen.upstreamTlsRevision ?? 0) === revision).map(({ gen }) => gen.id);
+    if (!ids.length) {
+      this.onRetire(undefined, fn);
+      return;
+    }
+    let remaining = ids.length;
+    for (const id of ids) this.onRetire(id, () => {
+      if (--remaining === 0) return fn();
+    });
   }
 
   private maybeRetire(s: Slot): void {

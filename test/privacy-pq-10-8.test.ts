@@ -1,13 +1,19 @@
 // 10.8 (EXPERIMENTAL): differential-privacy aggregation / federated query, and post-quantum (ML-DSA hybrid) identity.
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, writeFileSync, readFileSync } from 'fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, fstatSync, openSync, closeSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { ml_dsa44, ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import { laplace, dpAggregate, combine, QuerySchema, EpsilonLedger, epsilonLedger } from '../src/features/privacy.js';
-import { pqBackend, setPqBackend, mlDsaKeygen, mlDsaSign, mlDsaVerify, hybridKeygen, hybridSign, hybridVerify, parseMlDsaKey } from '../src/security/pq.js';
-import { verifyAudit, verifyDocument, DOMAIN, resetPqIdentity, canonical, type AuditRecord } from '../src/features/pq-identity.js';
+import { pqBackend, ML_DSA_LEVELS, mlDsaKeygen, mlDsaSign, mlDsaVerify, hybridKeygen, hybridSign, hybridVerify, parseMlDsaKey } from '../src/security/pq.js';
+import { verifyAudit, verifyDocument, DOMAIN, resetPqIdentity, canonical, type AuditRecord, pqIdentityOf, checkpointMessage } from '../src/features/pq-identity.js';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { signDocument, loadHybridKey } from '../src/security/pq-documents.js';
+import type { HookCall } from '../src/gateway/hooks.js';
 import { signArtifact, verifyArtifact, generateSigningKey } from '../src/plugins/trust.js';
+import { checkSignature } from '../src/plugins/index.js';
 import { experimentalFeatureWarnings } from '../src/security/posture.js';
 import { validateConfig } from '../src/config/loader.js';
 import { Gateway } from '../src/gateway/index.js';
@@ -151,11 +157,39 @@ describe('post-quantum signatures (10.8)', () => {
   });
 
   it('runs on node:crypto when the runtime has ML-DSA (Node 24.7+), else reports noble', () => {
-    setPqBackend(undefined);
     const b = pqBackend();
     const major = Number(process.versions.node.split('.')[0]);
     if (major < 24) expect(b.backend).toBe('noble');
     console.log(`pq backend on Node ${process.versions.node}: ${b.backend} — ${b.note}`); // eslint-disable-line no-console
+  });
+
+  it('rejects noncanonical keys and signatures and requires actual Ed25519 keys', () => {
+    const { publicKey, privateKey } = hybridKeygen();
+    const sig = hybridSign(privateKey, 'message');
+    expect(hybridVerify(publicKey, 'message', { ...sig, ed25519: sig.ed25519.trimEnd().slice(0, -1) })).toMatchObject({ ok: false });
+    expect(hybridVerify(publicKey, 'message', { ...sig, mldsa: sig.mldsa + '\n' })).toMatchObject({ ok: false });
+    expect(() => parseMlDsaKey({ ...privateKey.mldsa, seed: privateKey.mldsa.seed.slice(0, -1) }, true)).toThrow(/seed/);
+    expect(() => parseMlDsaKey({ ...publicKey.mldsa, pub: publicKey.mldsa.pub + '\n' }, false)).toThrow(/public key/);
+    const ed448 = generateKeyPairSync('ed448');
+    expect(() => hybridSign({ ...privateKey, ed25519: ed448.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() }, 'message')).toThrow(/Ed25519/);
+  });
+
+  it('checks one NIST ACVP key-generation vector per ML-DSA parameter set', () => {
+    const vectors = JSON.parse(readFileSync(new URL('./fixtures/ml-dsa-acvp-keygen.json', import.meta.url), 'utf8')) as {
+      tests: { alg: (typeof ML_DSA_LEVELS)[number]; seedHex: string; publicKeySha256: string }[];
+    };
+    const reference = { 'ml-dsa-44': ml_dsa44, 'ml-dsa-65': ml_dsa65, 'ml-dsa-87': ml_dsa87 };
+    expect(vectors.tests.map((v) => v.alg)).toEqual([...ML_DSA_LEVELS]);
+    for (const { alg, seedHex, publicKeySha256 } of vectors.tests) {
+      const seed = Buffer.from(seedHex, 'hex');
+      const { publicKey } = reference[alg].keygen(seed);
+      expect(createHash('sha256').update(publicKey).digest('hex')).toBe(publicKeySha256);
+      const policy = pqBackend(alg).backend === 'node' ? 'native' : 'auto';
+      if (process.env.MGW_TEST_REQUIRE_NATIVE_PQ === '1') expect(policy).toBe('native');
+      const key = parseMlDsaKey({ kty: 'ML-DSA', alg, pub: Buffer.from(publicKey).toString('base64'), seed: seed.toString('base64') }, true, policy);
+      const message = Buffer.from('acvp key import and use');
+      expect(reference[alg].verify(Buffer.from(mlDsaSign(key, message, policy), 'base64'), message, publicKey)).toBe(true);
+    }
   });
 
   it('hybrid: both must verify, algorithm binding, tampering', () => {
@@ -183,6 +217,94 @@ describe('post-quantum signatures (10.8)', () => {
     expect(validateConfig({ version: 13, servers: [], features: { pluginTrust: { requirePostQuantum: true, keys: [keyH] } } }).pluginTrust).toBeDefined();
   });
 
+  it('requires an artifact signature when the plugin policy requires post-quantum signatures alone', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pq-plugin-'));
+    try {
+      writeFileSync(join(dir, 'plugin.mjs'), 'export default {}');
+      await expect(checkSignature({ module: './plugin.mjs' }, dir, { requirePostQuantum: true })).rejects.toThrow(/not signed/);
+      await expect(checkSignature({ module: 'test-package' }, dir, { requirePostQuantum: true })).rejects.toThrow(/package-name/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('checkpoint creation uses the newly selected signer while preserving the audit head', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pq-checkpoint-'));
+    try {
+      const old = hybridKeygen();
+      const next = hybridKeygen();
+      writeFileSync(join(dir, 'old.json'), JSON.stringify(old.privateKey), { mode: 0o600 });
+      writeFileSync(join(dir, 'next.json'), JSON.stringify(next.privateKey), { mode: 0o600 });
+      const set = (keyId: string) => pqIdentityOf({ servers: [], configDir: dir, pqIdentity: { keyId, keyFile: `${keyId}.json` } } as GatewayConfig)!;
+      const call: HookCall = { serverId: 'server', tool: 'tool', args: {} };
+      set('old').chain.append(call, 'success');
+      const after = set('next');
+      expect(after.chain.seq).toBe(1);
+      const checkpoint = after.chain.checkpoint()!;
+      expect(checkpoint.keyId).toBe('next');
+      const message = checkpointMessage(checkpoint.seq, checkpoint.hash);
+      expect(hybridVerify(next.publicKey, message, checkpoint.signature).ok).toBe(true);
+      expect(hybridVerify(old.publicKey, message, checkpoint.signature).ok).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('CLI creates exclusive key files and verifies documents using an independent key pin', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pq-cli-'));
+    const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+    const run = (...args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', cli, 'pq', ...args], { encoding: 'utf8' });
+    const snapshot = (file: string) => {
+      const fd = openSync(file, 'r');
+      try {
+        return { mode: fstatSync(fd).mode & 0o777, digest: createHash('sha256').update(readFileSync(fd)).digest('hex') };
+      } finally {
+        closeSync(fd);
+      }
+    };
+    try {
+      const prefix = join(dir, 'gateway');
+      const priv = `${prefix}.hybrid.json`;
+      const pub = `${prefix}.pub.json`;
+      const doc = join(dir, 'document.json');
+      const args = ['verify', doc, '--public-key', pub, '--domain', 'manifest', '--subject', 'gateway.example', '--key-id', 'gw-v2', '--json'];
+      const created = run('keygen', '-o', prefix, '--json');
+      expect(created.status).toBe(0);
+      expect(JSON.parse(created.stdout)).toMatchObject({ ok: true, privateKeyFile: priv, publicKeyFile: pub });
+      expect(created.stdout).not.toContain('BEGIN PRIVATE KEY');
+      const saved = snapshot(priv);
+      expect(saved.mode).toBe(0o600);
+      const duplicate = run('keygen', '-o', prefix, '--json');
+      expect(duplicate.status).toBe(1);
+      expect(JSON.parse(duplicate.stdout)).toMatchObject({ ok: false });
+      expect(snapshot(priv)).toEqual(saved);
+      const occupied = join(dir, 'occupied');
+      writeFileSync(`${occupied}.pub.json`, 'existing public artifact');
+      expect(run('keygen', '-o', occupied).status).toBe(1);
+      expect(existsSync(`${occupied}.hybrid.json`)).toBe(false);
+      expect(readFileSync(`${occupied}.pub.json`, 'utf8')).toBe('existing public artifact');
+
+      const { privateKey } = loadHybridKey(priv);
+      const now = Date.now();
+      const payload = {
+        type: 'mcp-gateway-tool-manifest', subject: 'gateway.example', tools: [],
+        issuedAt: new Date(now - 1000).toISOString(), expiresAt: new Date(now + 60_000).toISOString(),
+      };
+      const document = signDocument(payload, 'gw-v2', privateKey, DOMAIN.manifest);
+      writeFileSync(doc, JSON.stringify(document));
+      const ok = run(...args);
+      expect(ok.status).toBe(0);
+      expect(JSON.parse(ok.stdout)).toEqual({ ok: true });
+
+      writeFileSync(doc, JSON.stringify({ ...document, keyId: 'another-id' }));
+      const mismatch = run(...args);
+      expect(mismatch.status).toBe(1);
+      expect(JSON.parse(mismatch.stdout)).toMatchObject({ ok: false });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
   it('gateway: signed identity document and tool manifest, hash-chained audit log with signed checkpoints, tamper detection', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pq-'));
     const keys = hybridKeygen();
@@ -192,6 +314,8 @@ describe('post-quantum signatures (10.8)', () => {
     const id = (await (await fetch(`${fx.base}/api/v1/features/pq-identity/identity`, { headers: H })).json()) as { payload: { subject: string; publicKey: unknown } };
     expect(id.payload.subject).toBe('gw.example');
     expect(verifyDocument(id, keys.publicKey, DOMAIN.identity)).toEqual({ ok: true });
+    expect(verifyDocument(id, hybridKeygen().publicKey, DOMAIN.identity).ok).toBe(false);
+    expect(verifyDocument(id, keys.publicKey, DOMAIN.identity, { now: new Date('9999-01-01') }).ok).toBe(false);
     expect(verifyDocument({ ...id, payload: { ...id.payload, subject: 'evil' } }, keys.publicKey, DOMAIN.identity)).toMatchObject({ ok: false });
     expect(verifyDocument(id, keys.publicKey, DOMAIN.manifest)).toMatchObject({ ok: false }); // domain separation
 
@@ -199,6 +323,8 @@ describe('post-quantum signatures (10.8)', () => {
     expect(man.payload.tools.map((t) => t.name)).toContain('echo');
     expect(man.payload.tools[0]!.inputSchemaSha256).toMatch(/^[a-f0-9]{64}$/);
     expect((await fx.admin('pq-identity/verify', { domain: 'manifest', document: man })).body).toEqual({ ok: true });
+    expect((await fx.admin('pq-identity/verify', { domain: 'manifest', document: { ...man, keyId: 'different' } })).body.ok).toBe(false);
+    expect(verifyDocument(man, keys.publicKey, DOMAIN.manifest, { now: new Date('9999-01-01') }).ok).toBe(false);
 
     const call = (tool: string) => fetch(`${fx!.base}/api/v1/tools/call`, { method: 'POST', headers: { authorization: 'Bearer op', 'content-type': 'application/json' }, body: JSON.stringify({ server: 'fake', tool, arguments: { n: 1 } }) });
     expect((await call('echo')).status).toBe(200);

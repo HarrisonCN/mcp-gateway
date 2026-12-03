@@ -1,44 +1,69 @@
-# Post-quantum TLS (9.7)
+# Post-quantum TLS for MCP upstreams
 
-"Harvest now, decrypt later": traffic recorded today can be decrypted once large quantum computers exist. Hybrid
-post-quantum key exchange protects it now. 9.7 makes the gateway's upstream HTTPS connections offer
-**X25519MLKEM768** (X25519 combined with ML-KEM-768, FIPS 203 — the hybrid used by browsers and major CDNs).
+The Node gateway can offer hybrid key exchange on its connections to remote MCP servers over Streamable HTTP,
+legacy SSE, and WebSocket. The default hybrid group is `X25519MLKEM768`. It combines X25519 with ML-KEM-768
+inside OpenSSL's TLS 1.3 handshake, reducing the risk that recorded traffic can be decrypted by a future quantum
+computer. The mode controls key agreement. The peer certificate and the gateway's client certificate, if used,
+are authenticated independently through the configured PKI. [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)
+and [NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) define the group and the KEM.
 
 ```yaml
-version: 12
+version: 13
 features:
   pqTls:
-    mode: prefer # prefer | require | off
+    mode: prefer
     groups: [X25519MLKEM768]
     classicalGroups: [X25519, P-256]
-    servers: ["*"] # HTTPS upstreams (server id globs)
+    servers: ["search*"]
     certificatePolicy:
-      allowedKeyTypes: [ec, ed25519, ed448, rsa, rsa-pss, ml-dsa]
       minRsaBits: 3072
       maxValidityDays: 398
       rejectSha1: true
 ```
 
-## Requirements
+| Mode | Behavior for matching server IDs |
+| --- | --- |
+| `off` or section omitted | Use the runtime TLS defaults. Existing mTLS and SPIFFE configuration still applies. Default group selection can vary by OpenSSL build. |
+| `prefer` | On HTTPS and WSS, require TLS 1.3 and offer approved hybrid groups followed by the configured classical groups. A verified classical handshake is an allowed fallback and is logged. A missing group observation is shown as `Unknown`. |
+| `require` | Allow only approved hybrid groups on a fresh and authenticated TLS 1.3 connection. Reject plaintext remote URLs, incompatible groups, unavailable groups, failed certificate policies, and missing negotiation evidence before sending application data. |
 
-ML-KEM needs OpenSSL 3.5+. Node.js 22.20+ and 24 bundle it; `GET /api/v1/admin/pq-tls` shows `supported` and the
-`openssl` version. The Docker image follows the current Node 22 release — check `supported` after upgrading. With an older OpenSSL, `prefer` logs a warning and
-uses classical key exchange; `require` makes upstream HTTPS connections fail instead of silently downgrading.
+A selector matching the primary also applies to its replicas. Use `stdio` process isolation for local children. For
+Node builds with hybrid groups, use OpenSSL with the selected group enabled. The active `rejectSha1` check needs
+Node's `X509Certificate.signatureAlgorithm` API (Node 24.9+). Upgrade to a current patched Node 24 build before
+enabling PQ TLS. Configuration accepts the three RFC 10024 hybrid groups. OpenSSL capability and peer interoperability
+are checked separately. [Node crypto API](https://nodejs.org/docs/latest-v24.x/api/crypto.html#x509signaturealgorithm)
 
-## Modes
+## Peer certificates and connection lifecycle
 
-- `prefer` — offer `groups` first, then `classicalGroups`; servers without PQ support still connect.
-- `require` — offer only `groups`; servers without PQ support fail the handshake (no downgrade).
-- `off` — OpenSSL defaults.
+A connection first authenticates the peer through the runtime or configured CA bundle and verifies its hostname or
+configured SPIFFE URI. The active leaf policy then checks the key type, RSA size when relevant, validity dates,
+maximum lifetime if configured, and the reported certificate signature algorithm. OpenSSL also validates chain
+signatures and server certificate purpose. Pin a private CA or SPIFFE identity using the existing
+[upstream mTLS configuration](../configuration.md#zero-trust-upstream-mtls-45). `mtls.requireForAll` requires
+a loaded client identity for encrypted MCP upstreams. The upstream server controls whether it requires a client
+certificate and must enforce that requirement on its side.
 
-The setting applies to streamable-HTTP and SSE upstreams, including those using [mTLS](../configuration.md). The gateway's own
-listener is plain HTTP behind your TLS terminator — enable `X25519MLKEM768` there (e.g. nginx with OpenSSL 3.5:
-`ssl_ecdh_curve X25519MLKEM768:X25519;`).
+Managed TLS pools are isolated by gateway instance, upstream id, origin, and policy. Established connections can
+be reused. TLS session resumption is disabled on new managed connections. Managed HTTP requests reject redirects,
+including the initial legacy SSE request. Point the configured URL to the final endpoint. A hot reload of PQ TLS
+or global mTLS settings prepares new remote sessions before publishing the policy. If an existing connected
+upstream cannot satisfy the candidate policy, the reload rejects it and retains the last committed policy and
+sessions. Calls that started before a successful reload finish with their pinned policy. Periodic mTLS file
+rotation refreshes TLS material for new connections. Reconnect long-lived WebSockets when an immediate
+certificate rollover is required.
 
-## Probes and certificate policy
+## Operator evidence
 
-`POST /api/v1/admin/pq-tls/probe` (`{ "server": "search" }` for one) connects to every matching HTTPS upstream twice:
-with the PQ groups only (`pq: true` when the server negotiates them) and classically (protocol, group, certificate).
-The certificate is checked against `certificatePolicy` — key type (ML-DSA certificates are accepted when the policy
-allows `ml-dsa`), RSA size, validity period, SHA-1 signatures and expiry. In `require` mode a server without PQ
-support is reported as a violation. `GET /api/v1/admin/pq-tls` shows the last probe per upstream.
+- `GET /api/v1/admin/pq-tls` returns the configured mode, locally supported groups, the offered list, and the latest
+  observed application connection per matching TLS upstream. A `Verified` connection includes the actual protocol,
+  group, key-exchange family and leaf certificate metadata. `Failed` reports a handshake or policy refusal.
+- `POST /api/v1/admin/pq-tls/probe` accepts `{ "server": "search" }` or probes the matching upstreams sequentially
+  when given an empty object. It makes fresh connections using the same CA, peer name or SPIFFE ID and optional
+  client identity. It sends no MCP request or HTTP authorization header. `pq: true` requires the approved hybrid
+  group, authenticated certificate and applicable leaf policy. The classical comparison is diagnostic.
+- The gateway's inbound listener is HTTP. At a TLS-terminating reverse proxy, obtain negotiation evidence from
+  that proxy and protect the proxy-to-gateway leg independently. The gateway has no inbound TLS group evidence
+  and treats it as `Unknown`. Forwarded client headers are outside the negotiation trust boundary.
+- The upstream policy covers the core MCP channels. Federation, A2A, REST API adapters, JWKS and KMS endpoints,
+  Redis, telemetry and edge hosting have separate connections. See the [cryptographic inventory](../security/cryptographic-inventory.md)
+  for their coverage.

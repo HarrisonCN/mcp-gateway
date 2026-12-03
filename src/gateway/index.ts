@@ -31,7 +31,7 @@ import { clientPrincipal, deniedPrincipal, systemPrincipal, type Principal } fro
 import { deprecate } from '../utils/deprecations.js';
 import { nodeDeprecation } from '../config/v16-deprecations.js';
 import { createA2ARouter } from '../bridges/a2a.js';
-import { ServerSupervisor } from './supervisor.js';
+import { ServerSupervisor, type SessionSecurity } from './supervisor.js';
 import { createLiveRouter, type LiveRouter } from './live.js';
 import { corsMiddleware } from '../middleware/cors.js';
 import { requestIdMiddleware } from '../middleware/request-id.js';
@@ -64,7 +64,9 @@ import { UsageMeter } from './usage.js';
 import { membershipsOf, resolveTenant } from '../auth/tenants.js';
 import { Catalog, InstalledServers, buildServerConfig, type InstallRequest } from '../catalog/index.js';
 import { ChainService } from '../orchestration/service.js';
-import { MtlsManager, setUpstreamTls } from '../security/mtls.js';
+import { MtlsManager } from '../security/mtls.js';
+import { compilePqTls, type PqTlsSettings } from '../security/pq-transport.js';
+import { PqTlsSchema } from '../features/schemas/pq-tls.js';
 import { CostLedger, costsRouter } from '../costs/index.js';
 import { PluginHost, type GatewayPlugin, type PluginSource } from '../plugins/index.js';
 import { PROTECTED_RESOURCE_METADATA_PATH, protectedResourceMetadata } from '../auth/oauth.js';
@@ -106,6 +108,17 @@ export interface GatewayOptions {
 
 /** 13.3.0: default `health.restartAfter`. */
 export const DEFAULT_RESTART_AFTER = 3;
+
+function pqTlsSettings(config: GatewayConfig): PqTlsSettings | undefined {
+  const p = config.postQuantumTls && PqTlsSchema.parse(config.postQuantumTls);
+  return p?.mode === 'off' ? undefined : p;
+}
+
+function upstreamTlsFor(config: GatewayConfig, pq = pqTlsSettings(config)): MtlsManager {
+  const mtls = frozenCopy(config.mtls);
+  const base = config.configDir ?? process.cwd();
+  return new MtlsManager(() => mtls, () => base, Date.now, compilePqTls(pq));
+}
 
 export class Gateway {
   private readonly app = express();
@@ -156,7 +169,7 @@ export class Gateway {
         .filter((s) => s.enabled !== false)
         .map((s) => [s.id, frozenCopy(s)] as const),
     );
-    return { config, servers, plugins: Object.freeze([...this.plugins.list()]) };
+    return { config, servers, upstreamTlsRevision: this.upstreamSecurity.tlsRevision, plugins: Object.freeze([...this.plugins.list()]) };
   }
 
   /** Current principal of a client id (11.1): api-key scope + tenants re-resolved; unknown or unresolvable ids may call nothing. */
@@ -184,8 +197,11 @@ export class Gateway {
   private stateStore?: StateStore;
   private tracer: Tracer = NOOP_TRACER;
   private invoker?: ToolInvoker;
-  /** 4.5: upstream mTLS / SPIFFE identity. */
-  readonly mtls = new MtlsManager(() => this.config.mtls, () => this.config.configDir ?? process.cwd());
+  /** Per-gateway upstream TLS policy, SPIFFE identity and connection pools. */
+  private upstreamSecurity: SessionSecurity & { upstreamTls: MtlsManager };
+  get mtls(): MtlsManager {
+    return this.upstreamSecurity.upstreamTls;
+  }
   /** 4.3: cost accounting and budgets. */
   readonly costs = new CostLedger(() => this.cfgNow().costs);
   /** 4.2: tool chains. */
@@ -219,7 +235,10 @@ export class Gateway {
     this.registry = new ServerRegistry(config.health?.intervalMs ?? 30_000);
     this.toolDescriptions = new ToolDescriptionGuard(() => this.cfgNow().policy?.toolDescriptions);
     this.registry.setToolGuard((serverId, tools) => this.toolDescriptions.apply(serverId, tools));
-    this.proxy = new McpProxy({ stdio: () => ({ envPassthrough: this.config.security?.stdioEnvPassthrough, baseDir: this.config.configDir }) });
+    this.upstreamSecurity = { tlsRevision: 0, upstreamTls: upstreamTlsFor(config) };
+    this.proxy = new McpProxy({
+      stdio: () => ({ envPassthrough: this.config.security?.stdioEnvPassthrough, baseDir: this.config.configDir }),
+    });
     this.metrics = new MetricsCollector(config.monitor);
     this.portal = new PortalStore(() => this.config.portal, {
       baseDir: () => this.config.configDir,
@@ -228,6 +247,7 @@ export class Gateway {
     this.secrets = new SecretManager(() => this.config.secrets, { baseDir: () => this.config.configDir });
     this.supervisor = new ServerSupervisor(this.proxy, this.registry, {
       reconnect: config.reconnect,
+      security: () => this.upstreamSecurity,
       prepare: (c) => (SecretManager.usesSecrets(c) ? this.secrets.resolveServer(c) : Promise.resolve(c)),
     });
     this.cors = corsMiddleware({ origins: this.corsOrigins(config) });
@@ -275,11 +295,6 @@ export class Gateway {
     if (insecure) throw new Error(insecure);
     this.started = true;
     logger.setLevel(this.config.logLevel ?? 'info');
-    if (this.config.mtls) {
-      this.mtls.start();
-      setUpstreamTls(this.mtls);
-    }
-
     this.stateStore = this.options.stateStore ?? createStateStore(this.config.state, this.config.configDir ?? process.cwd());
     const shared = this.stateStore.kind === 'memory' ? undefined : { store: this.stateStore, failureMode: this.config.state?.failureMode };
     if (shared) {
@@ -301,6 +316,7 @@ export class Gateway {
       if (!this.options.stateStore) await this.stateStore.close().catch(() => undefined);
       throw err;
     }
+    this.mtls.start();
     if (this.plugins.size > 0) logger.info(`Plugins: ${this.plugins.list().map((p) => p.name).join(', ')}`);
     // 13.2.0: generation 1 = the config the gateway started with, with its plugin instances.
     this.gens = new Generations(this.snapshot());
@@ -358,7 +374,10 @@ export class Gateway {
         const g = callGeneration.getStore();
         return g ? g.servers.get(id) : this.registry.getServer(id);
       },
-      serverKey: (id) => serverKey(callGeneration.getStore()?.servers.get(id)),
+      serverKey: (id) => {
+        const generation = callGeneration.getStore();
+        return serverKey(generation?.servers.get(id), generation?.upstreamTlsRevision);
+      },
       compliance: new ComplianceEngine(() => this.cfgNow().compliance),
       config: () => this.cfgNow(),
       exposed: (serverId, tool) => {
@@ -596,6 +615,8 @@ export class Gateway {
         context: {
           instanceScope: this.instanceScope,
           config: () => this.config,
+          upstreamTls: () => ({ manager: this.mtls, config: this.gens.current.config }),
+          upstreamServers: () => this.registry.getAllServers(),
           tools: () => this.registry.getAllTools(),
           invoke: (serverId, name, args, principal, clientId) =>
             this.invoker!.invoke({ serverId, name, kind: 'tool', method: 'tools/call', params: args, clientId: clientId ?? principal?.id ?? 'feature', principal, via: 'rest', timeoutMs: this.registry.getServer(serverId)?.timeout }),
@@ -1094,11 +1115,10 @@ export class Gateway {
     }
     this.router?.close();
     this.secrets.stopRotation();
-    this.mtls.stop();
-    setUpstreamTls(undefined);
     this.federation?.stop();
     await this.gens.drainAll();
     await this.proxy.disconnectAll();
+    this.mtls.stop();
     if (this.stateStore && !this.options.stateStore) await this.stateStore.close().catch(() => undefined);
     await this.tracer.shutdown().catch(() => undefined);
   }
@@ -1139,6 +1159,13 @@ export class Gateway {
     await this.reloadLock.runExclusive(async () => {
       if (this.stopping) return;
       const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+      const pq = pqTlsSettings(next);
+      const configDir = next.configDir ?? this.config.configDir;
+      const tlsChanged = !same(pqTlsSettings(this.config), pq) || !same(this.config.mtls, next.mtls) || configDir !== this.config.configDir;
+      const previousSecurity = this.upstreamSecurity;
+      const nextSecurity = tlsChanged
+        ? { tlsRevision: previousSecurity.tlsRevision + 1, upstreamTls: upstreamTlsFor({ ...next, configDir }, pq) }
+        : previousSecurity;
       const key = (s: McpServerConfig) => JSON.stringify(s);
       const current = new Map(expandReplicas(this.withInstalled(this.config.servers)).filter((s) => s.enabled !== false).map((s) => [s.id, s]));
       const wanted = new Map(expandReplicas(this.withInstalled(next.servers)).filter((s) => s.enabled !== false).map((s) => [s.id, s]));
@@ -1148,14 +1175,13 @@ export class Gateway {
       const toAdd = [...wanted.values()].filter((s) => !current.has(s.id));
       const toChange = [...wanted.values()].filter((s) => {
         const prev = current.get(s.id);
-        return !!prev && key(prev) !== key(s);
+        return !!prev && (key(prev) !== key(s) || (tlsChanged && s.transport !== 'stdio'));
       });
 
       const applied: string[] = [];
       const prevPolicy = this.config.policy;
       const prevPlugins = this.config.plugins;
       const prevTrust = this.config.pluginTrust;
-      const prevMtls = this.config.mtls;
       const prevCache = this.config.cache;
       const prevSecrets = this.config.secrets;
       const prevFederation = this.config.federation;
@@ -1206,6 +1232,7 @@ export class Gateway {
       const disposePrepared = async (keep: ReadonlySet<PreparedSession> = new Set()) => {
         await disposeAside();
         await Promise.all(prepared.filter((p) => !keep.has(p)).map((p) => this.proxy.discard(p).catch(() => undefined)));
+        if (tlsChanged) nextSecurity.upstreamTls.stop();
         if (preparedPlugins) await PluginHost.closeAll(preparedPlugins);
       };
       try {
@@ -1229,22 +1256,24 @@ export class Gateway {
         fault('prepare:servers');
         // Modified servers: the new config gets its own session now; the current session keeps serving until commit.
         // A server that is down anyway (nothing to keep serving) is reconnected after the commit, as before.
-        await Promise.all(
+        const staged = await Promise.allSettled(
           toChange.map(async (s) => {
             if (!this.proxy.isConnected(s.id)) {
               deferredChange.push(s);
               return;
             }
             try {
-              prepared.push(await this.supervisor.prepareSession(s));
+              prepared.push(await this.supervisor.prepareSession(s, nextSecurity));
             } catch (err) {
               throw new Error(`server "${s.id}": the new config could not be connected (${err instanceof Error ? err.message : String(err)}); the current one keeps serving`);
             }
           }),
         );
+        const failed = staged.find((result) => result.status === 'rejected');
+        if (failed?.status === 'rejected') throw failed.reason;
         connectedAside.push(...toAdd.map((s) => s.id));
         // 13.1.1: staged — connected, but not listed or routable until the commit below.
-        await this.connectServers(toAdd, { staged: true });
+        await this.connectServers(toAdd, { staged: true, security: nextSecurity });
       } catch (err) {
         this.rollbacks++;
         this.telemetry.reloads.inc({ result: 'rolled_back' });
@@ -1256,7 +1285,6 @@ export class Gateway {
       const txn = this.featureRouter?.begin();
       let pluginsBefore: GatewayPlugin[] | undefined;
       const installed: Array<{ prepared: PreparedSession; old?: RetiredSession; oldConfig?: McpServerConfig; oldTools: ReturnType<ServerRegistry['getTools']>; oldCatalog: ReturnType<ServerRegistry['getCatalog']> }> = [];
-      let rolledMtls = false;
       try {
         fault('commit:router');
         // Router-level settings (auth may be rejected and kept; the router logs that).
@@ -1302,6 +1330,7 @@ export class Gateway {
           cors: next.cors,
           reconnect: next.reconnect,
           mcp: next.mcp,
+          mtls: next.mtls,
           security: next.security,
           policy: next.policy,
           plugins: next.plugins,
@@ -1323,7 +1352,7 @@ export class Gateway {
           version: next.version,
           kernel: next.kernel,
           overload: next.overload,
-          configDir: next.configDir ?? this.config.configDir,
+          configDir,
         };
         this.overload.configure(next.overload ?? {});
         fault('commit:modules');
@@ -1342,15 +1371,6 @@ export class Gateway {
           this.federation?.refreshPeers();
           this.federation?.start();
           applied.push('federation');
-        }
-        if (!same(prevMtls, next.mtls)) {
-          rolledMtls = true;
-          this.mtls.stop();
-          if (next.mtls) {
-            this.mtls.start();
-            setUpstreamTls(this.mtls);
-          } else setUpstreamTls(undefined);
-          applied.push('mtls');
         }
         if (!same(prevSecrets, next.secrets)) {
           this.secrets.configure();
@@ -1388,7 +1408,7 @@ export class Gateway {
           entry.old = await this.proxy.install(p);
           installed.push(entry);
           this.registry.register(cfg);
-          this.supervisor.adopt(cfg, p);
+          this.supervisor.adopt(cfg, p, nextSecurity);
         }
         // 13.1.1: the servers prepared aside become visible and routable.
         this.registry.commitStaged(connectedAside);
@@ -1430,13 +1450,6 @@ export class Gateway {
           this.invoker?.refreshPolicy();
           this.mcp?.refreshClients();
           if (!same(prevFederation, next.federation)) this.federation?.refreshPeers();
-          if (rolledMtls) {
-            this.mtls.stop();
-            if (prevConfig.mtls) {
-              this.mtls.start();
-              setUpstreamTls(this.mtls);
-            } else setUpstreamTls(undefined);
-          }
           if (!same(prevSecrets, next.secrets)) {
             this.secrets.configure();
             this.startSecretRotation();
@@ -1453,11 +1466,20 @@ export class Gateway {
 
       // ── Publish: generation N+1 becomes current (the commit point). ──
       const prevGen = this.gens.current.id;
+      if (tlsChanged) {
+        this.upstreamSecurity = nextSecurity;
+        this.mtls.start();
+        applied.push('upstream TLS');
+      }
       const gen = this.gens.publish(this.snapshot());
+      const retireUpstream = (fn: () => void) => {
+        if (tlsChanged) this.gens.onTlsRetire(previousSecurity.tlsRevision, fn);
+        else this.gens.onRetire(prevGen, fn);
+      };
       // What only generation N still uses is released when N retires (its last pinned call ended).
       for (const i of installed) {
         const old = i.old;
-        this.gens.onRetire(prevGen, () => this.proxy.closeRetired(old));
+        retireUpstream(() => this.proxy.closeRetired(old));
       }
       if (pluginsBefore) {
         const dropped = pluginsBefore.filter((p) => !preparedPlugins!.includes(p));
@@ -1469,9 +1491,10 @@ export class Gateway {
           this.supervisor.forget(id);
           const r = await this.proxy.retire(id).catch(() => undefined);
           this.registry.unregister(id);
-          this.gens.onRetire(prevGen, () => this.proxy.closeRetired(r));
+          retireUpstream(() => this.proxy.closeRetired(r));
         }),
       );
+      if (tlsChanged) retireUpstream(() => previousSecurity.upstreamTls.stop());
       // Modified servers that were down: reconnect with the new config (background retries).
       await this.connectServers(deferredChange);
       // Cached answers of a server whose config changed or that is gone are not served by the new generation.
@@ -1518,7 +1541,7 @@ export class Gateway {
     });
   }
 
-  private async connectServers(servers: McpServerConfig[], opts: { staged?: boolean } = {}): Promise<void> {
+  private async connectServers(servers: McpServerConfig[], opts: { staged?: boolean; security?: SessionSecurity } = {}): Promise<void> {
     const enabled = servers.filter((s) => s.enabled !== false);
     if (enabled.length === 0) return;
     logger.info(`Connecting to ${enabled.length} MCP server(s)${opts.staged ? ' (staged until the reload commits)' : ''}...`);
@@ -1527,7 +1550,7 @@ export class Gateway {
       enabled.map((serverConfig) => {
         this.registry.register(serverConfig, { staged: opts.staged });
         // Failed servers are retried in the background with backoff.
-        return this.supervisor.connect(serverConfig);
+        return this.supervisor.connect(serverConfig, opts.security);
       }),
     );
 

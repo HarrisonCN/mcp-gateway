@@ -57,7 +57,7 @@ describe('experimental features are labelled', () => {
     const w = experimentalFeatureWarnings(base({ confidential, postQuantumTls: { mode: 'prefer' } } as never));
     expect(w.map((x) => x.id)).toEqual(['experimental-confidential', 'experimental-pq-tls']);
     expect(w[0]!.message).toMatch(/EXPERIMENTAL.*Verified:.*NOT verified:.*channel binding/s);
-    expect(w[1]!.message).toMatch(/EXPERIMENTAL.*Verified:.*NOT covered:.*WebSocket/s);
+    expect(w[1]!.message).toMatch(/EXPERIMENTAL.*enforce.*HTTPS and WSS.*Inbound TLS evidence is Unknown/s);
     expect(w.every((x) => x.level === 'info')).toBe(true); // shown by validate, does not fail --strict
     expect(experimentalFeatureWarnings(base({ postQuantumTls: { mode: 'off' } } as never))).toEqual([]);
     expect(securityWarnings(base({ host: '127.0.0.1', confidential } as never)).map((x) => x.id)).toContain('experimental-confidential');

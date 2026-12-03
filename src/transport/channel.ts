@@ -14,6 +14,7 @@
  */
 
 import type { McpServerConfig } from '../utils/types.js';
+import type { MtlsManager } from '../security/mtls.js';
 
 export type JsonRpcId = string | number;
 
@@ -49,7 +50,20 @@ export interface UpstreamChannel {
 
 /** Expand `${VAR}` references against the gateway's own environment. */
 export function expandEnv(value: string): string {
-  return value.replace(/\$\{([^}]+)\}/g, (_, name: string) => process.env[name] ?? '');
+  const parts: string[] = [];
+  let copiedThrough = 0;
+  let searchFrom = 0;
+  while (searchFrom < value.length) {
+    const open = value.indexOf('${', searchFrom);
+    if (open === -1) break;
+    const close = value.indexOf('}', open + 2);
+    if (close === -1) break;
+    searchFrom = close + 1;
+    if (close === open + 2) continue;
+    parts.push(value.slice(copiedThrough, open), process.env[value.slice(open + 2, close)] ?? '');
+    copiedThrough = searchFrom;
+  }
+  return parts.length ? parts.join('') + value.slice(copiedThrough) : value;
 }
 
 export function expandRecord(record: Record<string, string> | undefined): Record<string, string> {
@@ -84,6 +98,8 @@ export interface ChannelOptions {
   envPassthrough?: string[];
   /** 12.0: base directory for relative `isolation.cwd` (the config file's directory). */
   baseDir?: string;
+  /** TLS enforcement and connection pools owned by the calling gateway. */
+  upstreamTls?: Pick<MtlsManager, 'fetchFor' | 'websocketOptions'>;
 }
 
 export type ChannelFactory = (config: McpServerConfig, options: ChannelOptions) => UpstreamChannel;

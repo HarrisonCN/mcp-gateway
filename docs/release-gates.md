@@ -76,6 +76,14 @@ external security review) below have **not** been passed for 15.0, 16.0 or 17.0 
 marked passed. The required CI checks above were green on the merge commit as for every release. Running A / B / C
 against 17.x is still open work ([docs/v15/gates.md](v15/gates.md) describes how).
 
+## Post-quantum development track
+
+The stable 18.0 target retains the existing required Actions checks and gates A–C. Each verification record must
+name the tested commit, workflow run, runtime and scope. The provider and transport tests qualify specific operations
+and paths. A stable decision also needs the continuous 72-hour fault-injection soak on dedicated hardware, a
+same-hardware comparison against the approved baseline and an independent security review with high findings closed.
+Dedicated hardware and independent review evidence remain open. [Post-quantum security foundation](v18/security-foundation.md)
+
 ## v15 gates
 
 15.0.0 ships only when these hold in addition to the required checks (roadmap; status in

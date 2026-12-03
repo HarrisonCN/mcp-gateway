@@ -5,6 +5,7 @@
  * @module plugins/trust-schema
  */
 import { z } from 'zod';
+import { ML_DSA_LEVELS } from '../security/algorithms.js';
 
 export const PluginTrustSchema = z
   .object({
@@ -18,7 +19,7 @@ export const PluginTrustSchema = z
             id: z.string().min(1),
             publicKey: z.string().min(1),
             /** 10.8: ML-DSA public key `{ kty: "ML-DSA", alg, pub }` — with it, signatures from this key must be hybrid. */
-            mldsa: z.object({ kty: z.literal('ML-DSA'), alg: z.enum(['ml-dsa-44', 'ml-dsa-65', 'ml-dsa-87']), pub: z.string().min(1) }).strict().optional(),
+            mldsa: z.object({ kty: z.literal('ML-DSA'), alg: z.enum(ML_DSA_LEVELS), pub: z.string().min(1) }).strict().optional(),
           })
           .strict(),
       )

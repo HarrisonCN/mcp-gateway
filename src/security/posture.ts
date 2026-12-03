@@ -64,10 +64,8 @@ export function experimentalFeatureWarnings(config: GatewayConfig): SecurityWarn
       id: 'experimental-pq-tls',
       level: 'info',
       message:
-        'features.postQuantumTls is EXPERIMENTAL. Verified: the TLS key-exchange groups offered on upstream HTTPS (streamable-http / SSE) ' +
-        'connections are set from groups / mode, and POST /admin/pq-tls/probe checks the negotiated group and certificate policy. NOT ' +
-        'covered: the gateway\'s own listener, WebSocket upstreams, and certificatePolicy on live connections (probe only); ML-KEM needs ' +
-        'OpenSSL 3.5+.',
+        'features.postQuantumTls is EXPERIMENTAL. Configured MCP upstreams enforce the TLS group and peer certificate policy on HTTPS and WSS. ' +
+        'The operator API reports runtime support, live handshake observations and authenticated probes. Inbound TLS evidence is Unknown.',
     });
   }
   if (config.privacy) {
@@ -86,10 +84,8 @@ export function experimentalFeatureWarnings(config: GatewayConfig): SecurityWarn
       id: 'experimental-pq-identity',
       level: 'info',
       message:
-        'Post-quantum identity (features.pqIdentity / ML-DSA plugin signatures) is EXPERIMENTAL. Verified: Ed25519 + ML-DSA (FIPS 204) hybrid ' +
-        'signatures, both must verify; ML-DSA from node:crypto when the runtime has it (self-tested) else @noble/post-quantum (not ' +
-        'independently audited). NOT provided: X.509 hybrid certificates (the identity document is signed JSON), key rotation / revocation, ' +
-        'HSM-held keys.',
+        'Post-quantum identity (features.pqIdentity / ML-DSA plugin signatures) is EXPERIMENTAL. Both Ed25519 and ML-DSA signatures must verify. ' +
+        'Identity verification uses pinned application keys. Use features.pqIdentity.backend: native to require a qualified native ML-DSA provider.',
     });
   }
   // 14.6.0: features.edgeAutonomy is generally available (offline permission boundaries, sealed queue, fenced reconcile)

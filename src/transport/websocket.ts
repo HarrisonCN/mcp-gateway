@@ -54,6 +54,7 @@ export class WebSocketChannel implements UpstreamChannel {
       const sub = this.config.subprotocol ?? SUBPROTOCOL;
       const WebSocketImpl = loadWs() as unknown as typeof WebSocket;
       const ws = new WebSocketImpl(this.config.url!, sub ? [sub] : [], {
+        ...this.options.upstreamTls?.websocketOptions(this.config),
         headers: expandRecord(this.config.headers),
         handshakeTimeout: this.options.connectTimeoutMs,
         maxPayload: MAX_PAYLOAD,

@@ -49,6 +49,8 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
       - name: Test with coverage (fails below thresholds in vitest.config.ts)
+        env:
+          MGW_TEST_REQUIRE_NATIVE_PQ: '1'
         run: npm run test:coverage
       - name: Coverage summary
         if: always() && hashFiles('coverage/coverage-summary.json') != ''

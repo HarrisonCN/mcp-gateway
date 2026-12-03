@@ -12,8 +12,8 @@
     "v10-lts"
   ],
   "prerelease": {
-    "tag": "canary",
-    "version": "17.0.0-rc.1",
+    "tag": "pq-rc",
+    "version": "18.0.0-rc.1",
     "stable": "17.1.2"
   },
   "historical": [
@@ -33,6 +33,10 @@
     "docs/guides/plugins-v5.md"
   ],
   "otherPrereleases": [
+    {
+      "tag": "canary",
+      "version": "17.0.0-rc.1"
+    },
     {
       "tag": "next",
       "version": "15.0.0-rc.4"

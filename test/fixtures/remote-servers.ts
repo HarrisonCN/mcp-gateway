@@ -9,6 +9,7 @@
 
 import express from 'express';
 import { createServer, type Server as HttpServer } from 'http';
+import { createServer as createTlsServer, type ServerOptions as TlsOptions } from 'https';
 import type { AddressInfo } from 'net';
 import { randomUUID } from 'crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -90,7 +91,7 @@ function closeHttp(http: HttpServer): Promise<void> {
 
 // ─── Streamable HTTP ──────────────────────────────────────────────────────────
 
-export async function startStreamableHttpServer(opts: { requireHeader?: [string, string] } = {}): Promise<RemoteServer> {
+export async function startStreamableHttpServer(opts: { requireHeader?: [string, string]; tls?: TlsOptions } = {}): Promise<RemoteServer> {
   const app = express();
   app.use(express.json());
   const transports = new Map<string, StreamableHTTPServerTransport>();
@@ -129,10 +130,10 @@ export async function startStreamableHttpServer(opts: { requireHeader?: [string,
     await transport.handleRequest(req, res, req.body);
   });
 
-  const http = createServer(app);
+  const http = opts.tls ? createTlsServer(opts.tls, app) : createServer(app);
   const port = await listen(http);
   return {
-    url: `http://127.0.0.1:${port}/mcp`,
+    url: `${opts.tls ? 'https' : 'http'}://127.0.0.1:${port}/mcp`,
     servers,
     seenHeaders,
     async dropSessions() {
@@ -148,7 +149,7 @@ export async function startStreamableHttpServer(opts: { requireHeader?: [string,
 
 // ─── HTTP + SSE (legacy) ─────────────────────────────────────────────────────
 
-export async function startSseServer(opts: { endpointOverride?: string } = {}): Promise<RemoteServer> {
+export async function startSseServer(opts: { endpointOverride?: string; tls?: TlsOptions } = {}): Promise<RemoteServer> {
   const app = express();
   const transports = new Map<string, SSEServerTransport>();
   const servers: McpServer[] = [];
@@ -178,10 +179,10 @@ export async function startSseServer(opts: { endpointOverride?: string } = {}): 
     await t.handlePostMessage(req, res, req.body);
   });
 
-  const http = createServer(app);
+  const http = opts.tls ? createTlsServer(opts.tls, app) : createServer(app);
   const port = await listen(http);
   return {
-    url: `http://127.0.0.1:${port}/sse`,
+    url: `${opts.tls ? 'https' : 'http'}://127.0.0.1:${port}/sse`,
     servers,
     seenHeaders,
     async dropSessions() {
@@ -230,8 +231,8 @@ class WsServerTransport implements Transport {
   }
 }
 
-export async function startWebSocketServer(): Promise<RemoteServer & { sockets: Set<WebSocket> }> {
-  const http = createServer();
+export async function startWebSocketServer(opts: { tls?: TlsOptions } = {}): Promise<RemoteServer & { sockets: Set<WebSocket> }> {
+  const http = opts.tls ? createTlsServer(opts.tls) : createServer();
   const servers: McpServer[] = [];
   const seenHeaders: RemoteServer['seenHeaders'] = [];
   const sockets = new Set<WebSocket>();
@@ -249,7 +250,7 @@ export async function startWebSocketServer(): Promise<RemoteServer & { sockets: 
   });
   const port = await listen(http);
   return {
-    url: `ws://127.0.0.1:${port}`,
+    url: `${opts.tls ? 'wss' : 'ws'}://127.0.0.1:${port}`,
     servers,
     seenHeaders,
     sockets,

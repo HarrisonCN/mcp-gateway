@@ -109,11 +109,12 @@ flowchart LR
 
 **实验性功能**——[机密计算 / TEE 证明](docs/guides/confidential.md)、[后量子 TLS](docs/guides/pq-tls.md)、
 [边缘自治](docs/guides/edge-autonomy.md)、[隐私计算](docs/guides/privacy.md)和[后量子身份](docs/guides/pq-identity.md)。
-启用后，`validate`、启动日志和 `GET /api/v1/security` 都会给出 EXPERIMENTAL 提示；各指南写明了它们**不做**什么。
+启用后，`validate`、启动日志和 `GET /api/v1/security` 都会标明实验性模块。后量子架构文档记录了运行时证据、
+迁移步骤与各链路的信任边界。 [后量子安全基础](docs/v18/security-foundation.md)
 
 ## 快速开始
 
-需要 Node.js 22 或更高版本。
+需要 Node.js 24 或更高版本。
 
 ### npm / npx
 

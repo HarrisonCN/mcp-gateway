@@ -18,9 +18,12 @@
  */
 
 import { parseDocument, isMap, isScalar, type Document, type YAMLMap, type Pair, type Scalar } from 'yaml';
+import { z } from 'zod';
 import { validateV12ForMigration, validateV11ForMigration, CONFIG_FILE_KEYS } from './loader.js';
 import type { FeatureManifestEntry, FailurePolicy } from '../features/manifest.js';
 import { FEATURE_MANIFEST, failurePolicyOf } from '../features/manifest.js';
+import { PqTlsSchema } from '../features/schemas/pq-tls.js';
+import { PqIdentitySchema } from '../features/schemas/pq-identity.js';
 import { FEATURE_CONFIG_KEYS, type FeatureModule } from '../gateway/features.js';
 
 export { V12_SECTION_RENAMES, V12_DEPRECATIONS, v12DeprecationsIn, type V12Deprecation, MODULE_CAPABILITIES, type ModuleCapability, schemaNotice, normalizeSchemaVersion, RUNTIME_SCHEMA } from './v12-deprecations.js';
@@ -237,6 +240,8 @@ export function buildV12ConfigSchema(topLevelKeys: readonly string[] = CONFIG_FI
   const skip = new Set(['version', 'features', 'kernel', 'state', 'configDir', 'deprecations', ...(FEATURE_CONFIG_KEYS as readonly string[])]);
   const others = [...new Set(topLevelKeys)].filter((k) => !skip.has(k)).sort();
   const configurable = FEATURE_MANIFEST.filter((e) => e.failurePolicyConfigurable).map((e) => e.id).sort();
+  const { $schema: _pqDialect, ...pqTls } = z.toJSONSchema(PqTlsSchema, { target: 'draft-07', io: 'input' });
+  const { $schema: _identityDialect, ...pqIdentity } = z.toJSONSchema(PqIdentitySchema, { target: 'draft-07', io: 'input' });
   return {
     $schema: 'http://json-schema.org/draft-07/schema#',
     $id: SCHEMA_BASE + 'config.schema.json',
@@ -283,6 +288,8 @@ export function buildV12ConfigSchema(topLevelKeys: readonly string[] = CONFIG_FI
         additionalProperties: false,
         properties: {
           ...Object.fromEntries(featureKeys.map((k) => [k, { ...unchanged, type: ['object', 'array'] }])),
+          pqIdentity,
+          pqTls,
           // 14.4.0: durable task execution keys described
           ...(featureKeys.includes('taskGraphs') ? { taskGraphs: TASK_GRAPHS_V12 } : {}),
           // 14.5.0: multi-region consistency keys described
