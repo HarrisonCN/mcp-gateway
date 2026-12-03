@@ -66,15 +66,16 @@ describe.runIf(redisServerAvailable)('13.7.0 real Redis client: reconnect, fault
     await r.cmd('SET', 'who', 'db0');
     p.latency(25); // widen the connect → AUTH → SELECT window
     const s = store(`${p.url(r.url)}/5`);
-    const results: Array<Promise<string | undefined>> = [];
-    const t0 = Date.now();
-    while (Date.now() - t0 < 150) {
-      results.push(s.get('who'));
-      await new Promise((res) => setImmediate(res));
-    }
-    const got = await Promise.all(results);
-    expect(got.length).toBeGreaterThan(5);
-    expect(new Set(got)).toEqual(new Set(['db5']));
+    // Exercise callers both before and during initialization without flooding the delayed socket.
+    const early = Array.from({ length: 8 }, () => s.get('who'));
+    const duringHandshake = (async () => {
+      const opened = await poll(async () => p.accepted, (n) => n === 1, 1_000, 1);
+      expect(opened.v).toBe(1);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return Promise.all(Array.from({ length: 8 }, () => s.get('who')));
+    })();
+    const [earlyResults, laterResults] = await Promise.all([Promise.all(early), duringHandshake]);
+    expect([...earlyResults, ...laterResults]).toEqual(Array(16).fill('db5'));
   });
 
   it('MGW-2026-012 regression: late replies after timeouts + reconnect are never handed to other commands', async () => {

@@ -23,7 +23,7 @@
  * @module security/mtls
  */
 
-import { createHash, createPrivateKey, X509Certificate } from 'crypto';
+import { createHash, createPrivateKey, randomUUID, X509Certificate } from 'crypto';
 import { readFileSync } from 'fs';
 import { isAbsolute, resolve } from 'path';
 import { createRequire } from 'node:module';
@@ -74,6 +74,16 @@ type Handshake = ReturnType<typeof inspectHandshake>;
 type TlsObservation = {
   origin: string;
   at: string;
+  expiresAt: string;
+  evidenceSource: 'live-upstream-tls';
+  policyMode: ActivePqTlsPolicy['mode'];
+  connectionId?: string;
+  cipherSuite?: string;
+  verifiedPeer?: { kind: 'hostname' | 'spiffe'; id: string };
+  certificateValidation?: 'Verified';
+  sessionResumed?: boolean;
+  // Node's client-side socket cannot prove the server required or accepted a client identity.
+  mutualAuthentication?: 'Unknown';
   status: 'Verified' | 'Unknown' | 'Failed';
   protocol: Handshake['protocol'];
   group: Handshake['group'];
@@ -81,6 +91,10 @@ type TlsObservation = {
   certificate?: Pick<NonNullable<Handshake['certificate']>, 'keyType' | 'signature' | 'validTo'>;
   reason?: 'classical-fallback' | 'group-unavailable' | 'handshake-failed' | 'policy-rejected';
 };
+const OBSERVATION_TTL_MS = 5 * 60_000;
+const OBSERVATION_MAX = 1024;
+type ObservationEntry = { observedAt: number; expiresAt: number; binding: string; value: TlsObservation };
+type HandshakeObservation = Omit<TlsObservation, 'origin' | 'at' | 'expiresAt' | 'evidenceSource' | 'policyMode'>;
 
 /** URL hostname for dialing and certificate verification, including IPv6 literals. */
 const hostnameOf = (url: URL) => url.hostname.replace(/^\[|\]$/g, '');
@@ -152,7 +166,8 @@ export class MtlsManager {
   private error?: string;
   private timer?: NodeJS.Timeout;
   private readonly peers = new Map<string, { spiffeIds: string[]; at: string }>();
-  private readonly observations = new Map<string, TlsObservation>();
+  private readonly observations = new Map<string, ObservationEntry>();
+  private materialRevision = 0;
   private stopped = false;
 
   constructor(
@@ -170,6 +185,7 @@ export class MtlsManager {
   reload(): boolean {
     const id = this.config()?.identity;
     if (!id) {
+      if (this.material) this.invalidateObservations();
       this.material = undefined;
       return false;
     }
@@ -185,6 +201,7 @@ export class MtlsManager {
       const x509 = new X509Certificate(cert);
       if (!x509.checkPrivateKey(createPrivateKeyFromPem(key))) throw new Error('identity key does not match the certificate');
       const first = !this.material;
+      this.invalidateObservations();
       this.material = { cert, key, bundle, hash, x509 };
       this.loadedAt = this.now();
       this.error = undefined;
@@ -223,7 +240,7 @@ export class MtlsManager {
     this.material = undefined;
     this.error = undefined;
     this.peers.clear();
-    this.observations.clear();
+    this.invalidateObservations();
   }
 
   /** Does this upstream have an mTLS or peer certificate configuration? */
@@ -269,27 +286,59 @@ export class MtlsManager {
     };
   }
 
-  private observe(server: Upstream, origin: string, info: Omit<TlsObservation, 'origin' | 'at'>): void {
-    const previous = this.observations.get(server.id);
+  private invalidateObservations(): void {
+    this.materialRevision++;
+    this.observations.clear();
+  }
+
+  private observationBinding(server: Upstream, url: URL, policy: ActivePqTlsPolicy): string {
+    return createHash('sha256').update(JSON.stringify([
+      server.id, server.replicaOf, url.origin, server.tls?.ca, server.tls?.servername, server.tls?.spiffeId,
+      server.tls?.clientCert, policy, this.materialRevision,
+    ])).digest('hex');
+  }
+
+  private observe(server: Upstream, url: URL, policy: ActivePqTlsPolicy, binding: string, info: HandshakeObservation): void {
+    const previous = this.observations.get(server.id)?.value;
+    const observedAt = this.now();
+    const expiresAt = Math.min(observedAt + OBSERVATION_TTL_MS, info.certificate ? Date.parse(info.certificate.validTo) : Infinity);
     this.observations.delete(server.id);
-    this.observations.set(server.id, { origin, at: new Date(this.now()).toISOString(), ...info });
-    if (this.observations.size > 1024) this.observations.delete(this.observations.keys().next().value!);
-    if (info.reason && (previous?.origin !== origin || previous?.reason !== info.reason || previous?.group !== info.group)) {
+    this.observations.set(server.id, {
+      observedAt, expiresAt, binding,
+      value: {
+        origin: url.origin, at: new Date(observedAt).toISOString(), expiresAt: new Date(expiresAt).toISOString(),
+        evidenceSource: 'live-upstream-tls', policyMode: policy.mode, ...info,
+      },
+    });
+    if (this.observations.size > OBSERVATION_MAX) this.observations.delete(this.observations.keys().next().value!);
+    if (info.reason && (previous?.origin !== url.origin || previous?.reason !== info.reason || previous?.group !== info.group)) {
       logger.warn(`[${server.id}] upstream PQ TLS: ${info.reason}${info.group ? ` (${info.group})` : ''}`);
     }
   }
 
   observation(server: Upstream): TlsObservation | undefined {
     const record = this.observations.get(server.id);
-    return server.url && record?.origin === new URL(server.url).origin ? record : undefined;
+    const policy = this.pqPolicy?.(server);
+    if (!server.url || !record || !policy) return undefined;
+    const now = this.now();
+    if (now < record.observedAt || now >= record.expiresAt) {
+      this.observations.delete(server.id);
+      return undefined;
+    }
+    return record.binding === this.observationBinding(server, new URL(server.url), policy) ? record.value : undefined;
   }
 
   private connector(server: Upstream, url: URL, policy?: ActivePqTlsPolicy): buildConnector.connector {
     const options = this.connectionOptions(server, url, policy);
     const dial = undici().buildConnector({ ...options, maxCachedSessions: 0, timeout: server.timeout ?? 10_000 });
+    const revision = this.materialRevision;
+    const binding = policy ? this.observationBinding(server, url, policy) : undefined;
+    const observe = (info: HandshakeObservation) => {
+      if (policy && binding && !this.stopped && revision === this.materialRevision) this.observe(server, url, policy, binding, info);
+    };
     return (target, callback) => dial({ ...target, servername: options.servername }, (err, socket) => {
       if (err || !socket) {
-        if (policy && !this.stopped) this.observe(server, url.origin, { status: 'Failed', protocol: null, group: null, keyExchange: 'unknown', reason: 'handshake-failed' });
+        observe({ status: 'Failed', protocol: null, group: null, keyExchange: 'unknown', reason: 'handshake-failed' });
         return callback(err ?? new Error('upstream TLS connection failed'), null);
       }
       if (this.stopped) {
@@ -301,17 +350,31 @@ export class MtlsManager {
         try {
           evidence = inspectHandshake(socket as TLSSocket, policy);
         } catch {
-          this.observe(server, url.origin, { status: 'Failed', protocol: null, group: null, keyExchange: 'unknown', reason: 'policy-rejected' });
+          observe({ status: 'Failed', protocol: null, group: null, keyExchange: 'unknown', reason: 'policy-rejected' });
           socket.destroy();
           return callback(new Error('upstream TLS handshake evidence could not be verified'), null);
         }
         const { protocol, group, keyExchange, certificate, violations } = evidence;
         if (violations.length) {
-          this.observe(server, url.origin, { status: 'Failed', protocol, group, keyExchange, reason: 'policy-rejected' });
+          observe({ status: 'Failed', protocol, group, keyExchange, reason: 'policy-rejected' });
           socket.destroy();
           return callback(new Error(`upstream TLS policy: ${violations.join('; ')}`), null);
         }
-        this.observe(server, url.origin, {
+        const tlsSocket = socket as TLSSocket;
+        const connectionId = randomUUID();
+        // Keep only the newest live observation for an upstream; an old socket close cannot erase a newer one.
+        socket.once('close', () => {
+          if (this.observations.get(server.id)?.value.connectionId === connectionId) this.observations.delete(server.id);
+        });
+        const spiffeId = server.tls?.spiffeId && spiffeIdsOf(tlsSocket.getPeerCertificate())[0];
+        const verifiedPeer: TlsObservation['verifiedPeer'] = server.tls?.spiffeId
+          ? (spiffeId ? { kind: 'spiffe', id: spiffeId } : undefined)
+          : { kind: 'hostname', id: server.tls?.servername ?? hostnameOf(url) };
+        observe({
+          connectionId,
+          cipherSuite: tlsSocket.getCipher().standardName,
+          verifiedPeer,
+          certificateValidation: 'Verified', sessionResumed: tlsSocket.isSessionReused(), mutualAuthentication: 'Unknown',
           status: keyExchange === 'unknown' ? 'Unknown' : 'Verified', protocol, group, keyExchange,
           ...(certificate ? { certificate: { keyType: certificate.keyType, signature: certificate.signature, validTo: certificate.validTo } } : {}),
           ...(keyExchange === 'classical' ? { reason: 'classical-fallback' } : {}),

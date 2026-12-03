@@ -42,3 +42,9 @@ cross-gateway profile and has no effect on OAuth or per-call authorization.
    the existing secrets entry points.
 3. Extend authenticated transport evidence and bounded metrics to each hop. Run fixed-hardware mode comparisons,
    official SDK compatibility checks and the external validation gates before any stable version decision.
+
+## Phase II: trust and transport evidence foundations
+
+The upstream observer reports evidence for the current accepted socket, rather than treating an earlier successful
+handshake as current evidence. The policy and trust components are staged separately from runtime integration.
+See the [Phase II operations and assurance notes](security-trust-phase2.md).
