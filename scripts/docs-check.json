@@ -34,6 +34,10 @@
   ],
   "otherPrereleases": [
     {
+      "tag": "pq-rc",
+      "version": "18.0.0-rc.1"
+    },
+    {
       "tag": "canary",
       "version": "17.0.0-rc.1"
     },
