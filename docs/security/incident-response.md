@@ -5,7 +5,7 @@ the npm packages, the container image and the Helm chart.
 
 ## 1. Report
 
-- Private: [GitHub private vulnerability reporting](https://github.com/HarrisonCN/mcp-gateway/security/advisories/new)
+- Private: [GitHub private vulnerability reporting](https://github.com/HarrisonCN/sigilrail/security/advisories/new)
   (preferred). Do not open a public issue for an unfixed vulnerability.
 - Include the affected version, configuration (redact keys), steps to reproduce and impact.
 

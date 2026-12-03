@@ -5,8 +5,8 @@ Thank you for your interest in contributing! This document explains how to get s
 ## Development Setup
 
 ```bash
-git clone https://github.com/HarrisonCN/mcp-gateway.git
-cd mcp-gateway
+git clone https://github.com/HarrisonCN/sigilrail.git
+cd sigilrail
 npm install
 
 # Run in development mode (hot reload)
@@ -83,7 +83,7 @@ reconnects are shared and need no changes.
 
 ## Reporting Issues
 
-Use [GitHub Issues](https://github.com/HarrisonCN/mcp-gateway/issues). Include:
+Use [GitHub Issues](https://github.com/HarrisonCN/sigilrail/issues). Include:
 
 - mcp-gateway version
 - Node.js version

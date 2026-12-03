@@ -154,7 +154,7 @@ async function check(root: string, opts: { external?: boolean }) {
   const add = (file: string, line: number, rule: Finding['rule'], message: string) => findings.push({ file, line, rule, message });
 
   const files = [
-    ...['README.md', 'README.zh-CN.md', 'SECURITY.md'].map((f) => join(root, f)).filter(existsSync),
+    ...['README.md', 'README.zh-CN.md', 'README.ja.md', 'README.ko.md', 'SECURITY.md'].map((f) => join(root, f)).filter(existsSync),
     ...walk(join(root, 'docs')).filter((f) => f.endsWith('.md')),
     ...walk(join(root, 'deploy')).filter((f) => f.endsWith('.md')),
     ...walk(join(root, 'examples')).filter((f) => /\.(md|ya?ml)$/.test(f)),
@@ -373,8 +373,8 @@ async function check(root: string, opts: { external?: boolean }) {
           for (const d of docs) for (const c of configsIn(d)) checkConfig(rel, f.start, c, hist);
         } else if (['bash', 'sh', 'shell', 'console', 'zsh', ''].includes(f.lang)) {
           f.body.forEach((bl, j) => {
-            // `mcp-gateway` in command position only (start of line, after a shell operator, npx, a local bin path)
-            const cmd = /(?:^|&&|\|\||[;|(]|\$\()\s*(?:sudo\s+)?(?:npx\s+(?:-y\s+)?(?:@winstonsayno\/)?|\.\/node_modules\/\.bin\/|node\s+dist\/cli\.js\s+|node_modules\/\.bin\/)?mcp-gateway\s+([^#\n]*)/.exec(bl.replace(/^\s*[$>]\s*/, ''));
+            // `mcp-gateway` (or its `sigilrail` alias) in command position only (start of line, after a shell operator, npx, a local bin path)
+            const cmd = /(?:^|&&|\|\||[;|(]|\$\()\s*(?:sudo\s+)?(?:npx\s+(?:-y\s+)?(?:@winstonsayno\/)?|\.\/node_modules\/\.bin\/|node\s+dist\/cli\.js\s+|node_modules\/\.bin\/)?(?:mcp-gateway|sigilrail)\s+([^#\n]*)/.exec(bl.replace(/^\s*[$>]\s*/, ''));
             if (!cmd || hist) return;
             const tokens = cmd[1].trim().split(/\s+/).filter(Boolean);
             if (!tokens.length) return;

@@ -4,7 +4,7 @@ description: A gateway for Model Context Protocol servers — routing, auth, pol
 type: application
 version: 17.1.2
 appVersion: "17.1.2"
-home: https://github.com/HarrisonCN/mcp-gateway
+home: https://github.com/HarrisonCN/sigilrail
 sources:
-  - https://github.com/HarrisonCN/mcp-gateway
+  - https://github.com/HarrisonCN/sigilrail
 keywords: [mcp, gateway, ai, agents]

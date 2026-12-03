@@ -22,10 +22,10 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/HarrisonCN/mcp-gateway"
-Documentation = "https://github.com/HarrisonCN/mcp-gateway/tree/main/clients/python"
-Changelog = "https://github.com/HarrisonCN/mcp-gateway/blob/main/CHANGELOG.md"
-Issues = "https://github.com/HarrisonCN/mcp-gateway/issues"
+Homepage = "https://github.com/HarrisonCN/sigilrail"
+Documentation = "https://github.com/HarrisonCN/sigilrail/tree/main/clients/python"
+Changelog = "https://github.com/HarrisonCN/sigilrail/blob/main/CHANGELOG.md"
+Issues = "https://github.com/HarrisonCN/sigilrail/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]

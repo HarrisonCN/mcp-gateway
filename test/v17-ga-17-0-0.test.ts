@@ -63,7 +63,7 @@ describe.runIf(isGa17)('17.0.0 GA (owner decision)', () => {
     const zh = read('README.zh-CN.md');
     expect(readme).toContain('Current npm release: **' + pkg.version + '**');
     expect(zh).toContain('npm 当前发布版本为 **' + pkg.version + '**');
-    for (const doc of [readme, zh]) expect(doc).toContain('https://github.com/HarrisonCN/mcp-gateway/releases/latest');
+    for (const doc of [readme, zh]) expect(doc).toContain('https://github.com/HarrisonCN/sigilrail/releases/latest');
     expect(readme).toContain('| 17.x | ' + pkg.version + ' | `latest`, `next` |');
     expect(readme).toMatch(/\| 14\.x \| 14\.9\.2 \| `v14-lts` \| `:14` \|/);
     const versions = read('docs/versions.md');

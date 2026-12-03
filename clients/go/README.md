@@ -1,6 +1,9 @@
 # mcp-gateway Go client
 
-Typed, dependency-free Go client for [mcp-gateway](https://github.com/HarrisonCN/mcp-gateway). Go ≥ 1.21.
+Typed, dependency-free Go client for [Sigilrail](https://github.com/HarrisonCN/sigilrail) (formerly mcp-gateway). Go ≥ 1.21.
+
+The module path keeps the original `github.com/HarrisonCN/mcp-gateway/clients/go` so existing imports and
+version tags keep resolving after the repository rename; GitHub redirects the old repository URL.
 
 ```bash
 go get github.com/HarrisonCN/mcp-gateway/clients/go

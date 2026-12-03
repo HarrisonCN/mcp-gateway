@@ -1,7 +1,8 @@
 # mcp-gateway Helm chart
 
-Deploys [mcp-gateway](https://github.com/HarrisonCN/mcp-gateway) (Deployment, Service, ConfigMap, optional HPA, PDB,
+Deploys [Sigilrail](https://github.com/HarrisonCN/sigilrail), formerly mcp-gateway (Deployment, Service, ConfigMap, optional HPA, PDB,
 ServiceMonitor and operator). The chart lives in the repository; it is not published to a chart registry.
+The chart keeps its `mcp-gateway` name, resource names, labels and selectors after the rename, so existing releases upgrade in place.
 
 ## An API key is required (chart 10.3.0+)
 

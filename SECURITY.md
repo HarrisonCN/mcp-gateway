@@ -22,7 +22,7 @@
 Please **do not** put vulnerability details in a public issue, pull request or discussion.
 
 GitHub private vulnerability reporting is enabled on this repository — report privately through
-[Report a vulnerability](https://github.com/HarrisonCN/mcp-gateway/security/advisories/new) (the "Security" tab →
+[Report a vulnerability](https://github.com/HarrisonCN/sigilrail/security/advisories/new) (the "Security" tab →
 "Report a vulnerability"). Include the affected package (`@winstonsayno/mcp-gateway` or a client), versions, steps
 to reproduce and the impact you see. Only the maintainer ([@HarrisonCN](https://github.com/HarrisonCN)) and you can
 see the report; fixes are coordinated there and published as a GitHub security advisory.
@@ -80,7 +80,7 @@ revocation, stdio environment allowlist).
 
   ```bash
   cosign verify ghcr.io/harrisoncn/mcp-gateway:17 \
-    --certificate-identity-regexp '^https://github.com/HarrisonCN/mcp-gateway/.github/workflows/docker.yml@' \
+    --certificate-identity-regexp '^https://github.com/HarrisonCN/(mcp-gateway|sigilrail)/.github/workflows/docker.yml@' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
 

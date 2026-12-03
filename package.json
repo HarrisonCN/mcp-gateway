@@ -1,11 +1,17 @@
 {
   "name": "@winstonsayno/mcp-gateway",
   "version": "18.0.0-rc.1",
-  "description": "MCP gateway for AI models (OpenAI, Grok, DeepSeek, Claude and other function-calling LLMs) and for web pages and apps: one authenticated, observable endpoint in front of your MCP servers with routing, scopes, rate limits and metrics.",
+  "description": "Sigilrail (formerly mcp-gateway): the open-source security gateway for AI agents, MCP and A2A. One authenticated, policy-checked, observable endpoint in front of your MCP servers, with hybrid post-quantum cryptography in development.",
   "keywords": [
+    "sigilrail",
     "mcp",
+    "mcp-gateway",
     "model-context-protocol",
     "ai-agents",
+    "a2a",
+    "ai-security",
+    "zero-trust",
+    "post-quantum",
     "gateway",
     "proxy",
     "llm",
@@ -19,13 +25,13 @@
     "grok",
     "claude"
   ],
-  "homepage": "https://github.com/HarrisonCN/mcp-gateway",
+  "homepage": "https://github.com/HarrisonCN/sigilrail#readme",
   "bugs": {
-    "url": "https://github.com/HarrisonCN/mcp-gateway/issues"
+    "url": "https://github.com/HarrisonCN/sigilrail/issues"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/HarrisonCN/mcp-gateway.git"
+    "url": "git+https://github.com/HarrisonCN/sigilrail.git"
   },
   "license": "MIT",
   "author": "HarrisonCN",
@@ -33,7 +39,8 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
-    "mcp-gateway": "dist/cli.js"
+    "mcp-gateway": "dist/cli.js",
+    "sigilrail": "dist/cli.js"
   },
   "scripts": {
     "build": "tsc",

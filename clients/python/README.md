@@ -1,9 +1,9 @@
 # mcp-gateway-client (Python)
 
-Typed, dependency-free (stdlib only) Python client for [mcp-gateway](https://github.com/HarrisonCN/mcp-gateway). Python ≥ 3.9.
+Typed, dependency-free (stdlib only) Python client for [Sigilrail](https://github.com/HarrisonCN/sigilrail) (formerly mcp-gateway). Python ≥ 3.9.
 
 ```bash
-pip install "git+https://github.com/HarrisonCN/mcp-gateway#subdirectory=clients/python"
+pip install "git+https://github.com/HarrisonCN/sigilrail#subdirectory=clients/python"
 ```
 
 ```python

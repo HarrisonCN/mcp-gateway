@@ -1,6 +1,6 @@
 # @winstonsayno/mcp-gateway-client
 
-Typed, dependency-free TypeScript client for [mcp-gateway](https://github.com/HarrisonCN/mcp-gateway).
+Typed, dependency-free TypeScript client for [Sigilrail](https://github.com/HarrisonCN/sigilrail) (formerly mcp-gateway).
 Uses only `fetch`, so it runs in browsers, Node 18+, Deno, Bun, Cloudflare Workers and React Native.
 
 > Not published to npm yet — install from the repo (`npm install ./clients/js`) or copy `src/`.

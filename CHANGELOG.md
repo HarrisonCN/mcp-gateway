@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The project is now called **Sigilrail** (formerly mcp-gateway). New logo and brand assets in `assets/brand/`,
+  rewritten READMEs in English, Simplified Chinese, Japanese and Korean, and Sigilrail titles, favicon and mark in
+  the dashboard and developer portal. The default portal title is now "Sigilrail developer portal" when
+  `portal.title` is not set. See [Renaming to Sigilrail](docs/migration/sigilrail.md).
+- The CLI is also installed as `sigilrail`. `mcp-gateway` keeps working as an alias.
+- The npm package, container image, config file names, environment variables, metrics, Kubernetes resources and
+  protocol identifiers keep their `mcp-gateway` names.
+
 ### Security
 
 - Enforce configured upstream PQ TLS and mTLS per gateway instance, including WSS and configured replicas.

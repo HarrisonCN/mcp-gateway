@@ -1288,7 +1288,7 @@ export function createApiRouter(
 
   router.get('/portal/info', (_req, res) => {
     if (!portalOn(res)) return;
-    res.json({ title: cfg.portal!.title ?? 'MCP Gateway developer portal', signup: cfg.portal!.signup ?? 'approval', allowedEmailDomains: cfg.portal!.allowedEmailDomains ?? [], version: VERSION, defaults: { servers: cfg.portal!.defaults?.servers ?? ['*'], rateLimit: cfg.portal!.defaults?.rateLimit ?? null, keyTtlDays: cfg.portal!.defaults?.keyTtlDays ?? null } });
+    res.json({ title: cfg.portal!.title ?? 'Sigilrail developer portal', signup: cfg.portal!.signup ?? 'approval', allowedEmailDomains: cfg.portal!.allowedEmailDomains ?? [], version: VERSION, defaults: { servers: cfg.portal!.defaults?.servers ?? ['*'], rateLimit: cfg.portal!.defaults?.rateLimit ?? null, keyTtlDays: cfg.portal!.defaults?.keyTtlDays ?? null } });
   });
 
   router.post('/portal/signup', (req, res) => {

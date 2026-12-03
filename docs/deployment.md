@@ -29,7 +29,7 @@ Which tag to use:
   docker buildx imagetools inspect ghcr.io/harrisoncn/mcp-gateway:17.1.2 --format '{{json .Manifest.Digest}}'
   # → use ghcr.io/harrisoncn/mcp-gateway@sha256:<digest> (or 17.1.2@sha256:<digest> to keep the version readable)
   cosign verify ghcr.io/harrisoncn/mcp-gateway@sha256:<digest> \
-    --certificate-identity-regexp '^https://github.com/HarrisonCN/mcp-gateway/.github/workflows/docker.yml@refs/tags/v' \
+    --certificate-identity-regexp '^https://github.com/HarrisonCN/(mcp-gateway|sigilrail)/.github/workflows/docker.yml@refs/tags/v' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
 

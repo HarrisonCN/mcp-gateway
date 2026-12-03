@@ -1,6 +1,6 @@
 # MCPGateway (Swift)
 
-Typed, dependency-free Swift client for [mcp-gateway](https://github.com/HarrisonCN/mcp-gateway) —
+Typed, dependency-free Swift client for [Sigilrail](https://github.com/HarrisonCN/sigilrail) (formerly mcp-gateway) —
 async/await, Swift ≥ 5.7, macOS 12 / iOS 15+ and Linux.
 
 ```swift

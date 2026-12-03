@@ -10,10 +10,10 @@
     "llm",
     "tools"
   ],
-  "homepage": "https://github.com/HarrisonCN/mcp-gateway/tree/main/clients/js",
+  "homepage": "https://github.com/HarrisonCN/sigilrail/tree/main/clients/js",
   "repository": {
     "type": "git",
-    "url": "https://github.com/HarrisonCN/mcp-gateway.git",
+    "url": "https://github.com/HarrisonCN/sigilrail.git",
     "directory": "clients/js"
   },
   "license": "MIT",
