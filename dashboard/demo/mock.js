@@ -1,5 +1,5 @@
 /*
- * mcp-gateway dashboard — static demo backend.
+ * Sigilrail (formerly mcp-gateway) dashboard — static demo backend.
  *
  * Loaded only by the GitHub Pages build (see .github/workflows/pages.yml), before
  * the dashboard script. It replaces window.fetch for the gateway's own API
@@ -240,7 +240,7 @@
       case 'list_directory': return '[DIR] src\n[DIR] test\n[FILE] package.json\n[FILE] README.md\n[FILE] tsconfig.json';
       case 'search_files': return '/srv/projects/mcp-gateway/src/gateway/index.ts\n/srv/projects/mcp-gateway/src/gateway/live.ts';
       case 'write_file': return `Successfully wrote to ${args.path || 'file'}`;
-      case 'search_repositories': return JSON.stringify({ total_count: 2, items: [{ full_name: 'HarrisonCN/mcp-gateway', stargazers_count: 128 }, { full_name: 'modelcontextprotocol/servers', stargazers_count: 52000 }] }, null, 2);
+      case 'search_repositories': return JSON.stringify({ total_count: 2, items: [{ full_name: 'HarrisonCN/sigilrail', stargazers_count: 128 }, { full_name: 'modelcontextprotocol/servers', stargazers_count: 52000 }] }, null, 2);
       case 'query': return JSON.stringify([{ day: '2026-10-06', signups: 412 }, { day: '2026-10-07', signups: 389 }], null, 2);
       case 'list_tables': return 'events\nsignups\nsubscriptions\nusers';
       case 'brave_web_search': return `1. Model Context Protocol — https://modelcontextprotocol.io\n2. MCP specification — https://spec.modelcontextprotocol.io`;
@@ -405,7 +405,7 @@
     // 3.8: developer portal (also served as portal.html on GitHub Pages).
     if (p.startsWith('/portal/')) {
       const demoKey = { id: 'demo1234', name: 'Demo app', email: 'you@example.com', prefix: 'mgw_demo00', status: 'active', createdAt: iso(started - 86400e3 * 3), servers: ['filesystem', 'search'], rateLimit: { limit: 60, windowSeconds: 60 }, expiresAt: iso(started + 86400e3 * 87), clientId: 'key:portal-demo1234' };
-      if (p === '/portal/info') return json({ title: 'MCP Gateway developer portal (demo)', signup: 'open', allowedEmailDomains: [], version: VERSION, defaults: { servers: ['filesystem', 'search'], rateLimit: { limit: 60, windowSeconds: 60 }, keyTtlDays: 90 } });
+      if (p === '/portal/info') return json({ title: 'Sigilrail developer portal (demo)', signup: 'open', allowedEmailDomains: [], version: VERSION, defaults: { servers: ['filesystem', 'search'], rateLimit: { limit: 60, windowSeconds: 60 }, keyTtlDays: 90 } });
       if (p === '/portal/signup' && method === 'POST') {
         let b = {};
         try { b = JSON.parse(init?.body || '{}'); } catch {}
@@ -936,7 +936,7 @@
     bar.setAttribute('role', 'note');
     bar.style.cssText = 'position:fixed;left:50%;bottom:' + (innerWidth < 760 ? 'calc(78px + env(safe-area-inset-bottom))' : '14px') + ';white-space:nowrap;transform:translateX(-50%);z-index:9999;display:flex;gap:10px;align-items:center;padding:8px 10px 8px 14px;border-radius:999px;font:500 12.5px/1.3 system-ui,-apple-system,sans-serif;color:#fff;background:rgba(17,17,27,.88);box-shadow:0 6px 24px rgba(0,0,0,.25);backdrop-filter:blur(8px);max-width:calc(100vw - 24px)';
     bar.innerHTML = (zh ? '在线演示 · 模拟数据' : 'Live demo · simulated data') +
-      ' <a href="https://github.com/HarrisonCN/mcp-gateway" style="color:#9ecbff;text-decoration:none;white-space:nowrap">' + (zh ? '自己部署 →' : 'Run your own →') + '</a>' +
+      ' <a href="https://github.com/HarrisonCN/sigilrail" style="color:#9ecbff;text-decoration:none;white-space:nowrap">' + (zh ? '自己部署 →' : 'Run your own →') + '</a>' +
       '<button type="button" aria-label="Close" style="all:unset;cursor:pointer;padding:0 6px;opacity:.7">✕</button>';
     bar.querySelector('button').onclick = () => bar.remove();
     document.body.appendChild(bar);

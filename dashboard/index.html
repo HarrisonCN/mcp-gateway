@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="dark light" />
 <meta name="theme-color" content="#0b0d12" />
-<title>mcp-gateway · Dashboard</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236d5efc'/%3E%3Cpath d='M9 22V10l7 7 7-7v12' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+<title>Sigilrail · Dashboard</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23090B10'/%3E%3Cg transform='translate(8 8) scale(.75)'%3E%3Cpath d='M32 12H58M6 52H32M32 12 52 32 32 52 12 32Z' stroke='%23E8EDF5' stroke-width='8' fill='none'/%3E%3Cpath d='M32 23 41 32 32 41 23 32Z' fill='%2336C9B0'/%3E%3C/g%3E%3C/svg%3E" />
 <!--
-  mcp-gateway dashboard v2 — one self-contained file: no build step, no CDN,
+  Sigilrail (formerly mcp-gateway) dashboard v2 — one self-contained file: no build step, no CDN,
   no runtime dependencies. Charts are hand-drawn SVG. Data comes only from the
   gateway's own API (/api/v1/*), live updates from the /api/v1/events SSE
   stream (read with fetch() so the API key travels in a header), falling back
@@ -94,7 +94,7 @@ code, pre, .mono { font-family: var(--mono); font-size: 12.5px; }
   border-bottom: 1px solid var(--border);
 }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: -.01em; white-space: nowrap; }
-.logo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: linear-gradient(135deg, var(--accent), var(--accent-2)); box-shadow: 0 6px 18px -6px var(--accent); }
+.logo { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: #090B10; box-shadow: inset 0 0 0 1px rgba(232,237,245,.14), 0 6px 18px -8px rgba(54,201,176,.55); }
 .brand small { color: var(--muted); font-weight: 500; }
 .tabs { display: flex; gap: 2px; margin-left: 12px; position: relative; padding: 3px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 11px; }
 .tab { position: relative; z-index: 1; border: 0; background: none; padding: 6px 12px; border-radius: 8px; cursor: pointer; color: var(--muted); display: flex; align-items: center; gap: 6px; transition: color .2s; white-space: nowrap; }
@@ -417,8 +417,8 @@ tbody tr:hover { background: var(--surface-2); }
 
 <header class="topbar">
   <div class="brand">
-    <div class="logo" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 32 32"><path d="M7 24V8l9 9 9-9v16" stroke="#fff" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-    <span>mcp-gateway <small id="version"></small></span>
+    <div class="logo" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 64 64"><path d="M32 12H58M6 52H32M32 12 52 32 32 52 12 32Z" stroke="#E8EDF5" stroke-width="7" fill="none"/><path d="M32 23 41 32 32 41 23 32Z" fill="#36C9B0"/></svg></div>
+    <span>Sigilrail <small id="version"></small></span>
   </div>
   <nav class="tabs" role="tablist" aria-label="Sections" id="tabs">
     <span class="tab-ink" id="tabInk" aria-hidden="true"></span>
@@ -632,7 +632,7 @@ tbody tr:hover { background: var(--surface-2); }
     <div class="ob-body" id="obBody">
       <div class="ob-step" data-step="0">
         <div class="ob-eyebrow" data-i18n="ob1Eye">Step 1 · Connect</div>
-        <h3 id="obTitle" data-i18n="ob1Title">Welcome to your MCP gateway</h3>
+        <h3 id="obTitle" data-i18n="ob1Title">Welcome to Sigilrail</h3>
         <p class="lead" data-i18n="ob1Lead">One endpoint for every MCP server — with auth, rate limits and live metrics. Let's get you connected in under a minute.</p>
         <div class="hero-art">
           <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg><b data-i18n="hero1">Many servers</b><span data-i18n="hero1s">stdio, SSE, WebSocket, HTTP</span></div>
@@ -709,7 +709,7 @@ const I18N = {
     prev: '← Newer', next: 'Older →', page: 'Page {n}', srcAudit: 'Persistent audit log', srcMemory: 'In-memory log',
     cnTitle: 'Connect a client', cnSub: 'Point any MCP client at this gateway',
     secTitle: 'Security posture', secOk: 'No issues', secIssues: '{n} to review', secAuth: 'Auth', secKeys: 'Hashed keys', secLockout: 'Lockout', secRebind: 'DNS-rebinding guard', secHeaders: 'Security headers', secLocked: 'Locked IPs', secOn: 'on', secOff: 'off', secWarn: 'warning', secHint: 'hint', secNone: 'Nothing to report.',
-    ob1Eye: 'Step 1 · Connect', ob1Title: 'Welcome to your MCP gateway',
+    ob1Eye: 'Step 1 · Connect', ob1Title: 'Welcome to Sigilrail',
     ob1Lead: "One endpoint for every MCP server — with auth, rate limits and live metrics. Let's get you connected in under a minute.",
     hero1: 'Many servers', hero1s: 'stdio, SSE, WebSocket, HTTP', hero2: 'One secure door', hero2s: 'keys, scopes, limits', hero3: 'Live insight', hero3s: 'latency, errors, usage',
     obKeyLabel: 'API key (leave empty if auth is off)', test: 'Test',
@@ -756,7 +756,7 @@ const I18N = {
     prev: '← 较新', next: '较早 →', page: '第 {n} 页', srcAudit: '持久化审计日志', srcMemory: '内存日志',
     cnTitle: '接入客户端', cnSub: '让任意 MCP 客户端连接到本网关',
     secTitle: '安全状态', secOk: '无问题', secIssues: '{n} 项待处理', secAuth: '认证', secKeys: '已哈希的密钥', secLockout: '失败锁定', secRebind: 'DNS 重绑定防护', secHeaders: '安全响应头', secLocked: '已锁定 IP', secOn: '开', secOff: '关', secWarn: '警告', secHint: '建议', secNone: '暂无可报告的问题。',
-    ob1Eye: '第 1 步 · 连接', ob1Title: '欢迎使用 MCP 网关',
+    ob1Eye: '第 1 步 · 连接', ob1Title: '欢迎使用 Sigilrail',
     ob1Lead: '一个入口接入所有 MCP 服务器——自带鉴权、限流与实时监控。一分钟内即可完成连接。',
     hero1: '多个服务器', hero1s: 'stdio、SSE、WebSocket、HTTP', hero2: '统一安全入口', hero2s: '密钥、权限范围、限流', hero3: '实时洞察', hero3s: '延迟、错误、用量',
     obKeyLabel: 'API 密钥（未开启鉴权可留空）', test: '测试',

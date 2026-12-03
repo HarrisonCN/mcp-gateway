@@ -1534,7 +1534,7 @@ function applyEnvOverrides(config: Record<string, unknown>): Record<string, unkn
 
 export function generateDefaultConfig(): string {
   return `# mcp-gateway configuration
-# Documentation: https://github.com/HarrisonCN/mcp-gateway/docs
+# Documentation: https://github.com/HarrisonCN/sigilrail/tree/main/docs
 
 version: 13
 port: 4000
