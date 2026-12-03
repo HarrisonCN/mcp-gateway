@@ -108,9 +108,16 @@ describe('docs-check', () => {
     expect(readFileSync(join(root, 'README.zh-CN.md'), 'utf8')).toMatch(/尚未经过独立第三方安全审计/);
   });
 
-  it('the package version is the one the docs are checked against', () => {
-    // 16.0.0-alpha.1: the 16.x development prereleases are on npm `canary`; 17.0.0-alpha.1: so are the 17.0 ones
-    expect(version).toMatch(/^1[5-7]\.\d+\.\d+(-(rc|canary|alpha|beta)\.\d+)?$/);
+  it('keeps the docs version policy aligned with the package version', () => {
+    const coreVersion = '(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)';
+    expect(version).toMatch(new RegExp('^' + coreVersion + '(?:-(?:rc|canary|alpha|beta)\\.(?:0|[1-9]\\d*))?$'));
+    if (version.includes('-')) {
+      const { prerelease } = JSON.parse(readFileSync(join(root, 'scripts/docs-check.json'), 'utf8')) as {
+        prerelease?: { version: string; stable?: string };
+      };
+      expect(prerelease?.version).toBe(version);
+      expect(prerelease?.stable).toMatch(new RegExp('^' + coreVersion + '$'));
+    }
   });
 
   it('15.0.0-rc.1: a prerelease package checks docs against prerelease.stable (npm latest)', async () => {
