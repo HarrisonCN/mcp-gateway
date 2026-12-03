@@ -1,6 +1,6 @@
 // 10.8 (EXPERIMENTAL): differential-privacy aggregation / federated query, and post-quantum (ML-DSA hybrid) identity.
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, statSync, existsSync } from 'fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, fstatSync, openSync, closeSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { ml_dsa44, ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
@@ -254,6 +254,14 @@ describe('post-quantum signatures (10.8)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'pq-cli-'));
     const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
     const run = (...args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', cli, 'pq', ...args], { encoding: 'utf8' });
+    const snapshot = (file: string) => {
+      const fd = openSync(file, 'r');
+      try {
+        return { mode: fstatSync(fd).mode & 0o777, digest: createHash('sha256').update(readFileSync(fd)).digest('hex') };
+      } finally {
+        closeSync(fd);
+      }
+    };
     try {
       const prefix = join(dir, 'gateway');
       const priv = `${prefix}.hybrid.json`;
@@ -261,10 +269,10 @@ describe('post-quantum signatures (10.8)', () => {
       const doc = join(dir, 'document.json');
       const args = ['verify', doc, '--public-key', pub, '--domain', 'manifest', '--subject', 'gateway.example', '--key-id', 'gw-v2', '--json'];
       expect(run('keygen', '-o', prefix).status).toBe(0);
-      expect(statSync(priv).mode & 0o777).toBe(0o600);
-      const saved = readFileSync(priv);
+      const saved = snapshot(priv);
+      expect(saved.mode).toBe(0o600);
       expect(run('keygen', '-o', prefix).status).toBe(1);
-      expect(readFileSync(priv)).toEqual(saved);
+      expect(snapshot(priv)).toEqual(saved);
       const occupied = join(dir, 'occupied');
       writeFileSync(`${occupied}.pub.json`, 'existing public artifact');
       expect(run('keygen', '-o', occupied).status).toBe(1);
