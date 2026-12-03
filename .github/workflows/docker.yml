@@ -77,17 +77,29 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - id: release_kind
+        name: Gate stable image aliases
+        env:
+          REQUESTED_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          stable=false
+          if [[ "$IS_PRERELEASE" != true && "$REQUESTED_TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            stable=true
+          fi
+          echo "stable=$stable" >> "$GITHUB_OUTPUT"
+
       - id: meta
         uses: docker/metadata-action@v6
         with:
           # ghcr.io image names must be lowercase
           images: ghcr.io/${{ github.repository_owner }}/mcp-gateway
           flavor: |
-            latest=${{ github.event.release.prerelease != true }}
+            latest=${{ steps.release_kind.outputs.stable == 'true' }}
           tags: |
             type=semver,pattern={{version}},value=${{ github.event.release.tag_name || inputs.tag }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ github.event.release.tag_name || inputs.tag }},enable=${{ github.event.release.prerelease != true }}
-            type=semver,pattern={{major}},value=${{ github.event.release.tag_name || inputs.tag }},enable=${{ github.event.release.prerelease != true }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ github.event.release.tag_name || inputs.tag }},enable=${{ steps.release_kind.outputs.stable == 'true' }}
+            type=semver,pattern={{major}},value=${{ github.event.release.tag_name || inputs.tag }},enable=${{ steps.release_kind.outputs.stable == 'true' }}
 
       - id: build
         # 17.1.0: public.ecr.aws (the Dockerfile's node image) answers 429 "Data limit exceeded" under load; build-hub
