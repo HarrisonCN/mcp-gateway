@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="#快速开始">快速开始</a> · <a href="#架构">架构</a> · <a href="#后量子安全">信任路线</a> ·
-  <a href="docs/README.zh-CN.md">文档</a> · <a href="https://harrisoncn.github.io/sigilrail/">面板演示</a> · <a href="SECURITY.md">安全</a><br>
+  <a href="docs/README.zh-CN.md">文档</a> · <a href="https://harrisoncn.github.io/sigilrail/dashboard/">面板演示</a> · <a href="SECURITY.md">安全</a><br>
   <a href="README.md">English</a> · 简体中文 · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a>
 </p>
 
@@ -73,7 +73,7 @@ curl -fsS http://127.0.0.1:4000/api/v1/health
 | 审批调用 | 路由改变后，重新检查实际目标。已配置的安全模块有明确的失败策略；工具描述扫描需要主动开启。 |
 | 排查运行问题 | 查看健康状态、Prometheus 指标、OpenTelemetry 链路、审计元数据和内置面板。 |
 
-[在线面板演示](https://harrisoncn.github.io/sigilrail/)使用模拟流量，背后没有运行真实网关。
+[在线面板演示](https://harrisoncn.github.io/sigilrail/dashboard/)使用模拟流量，背后没有运行真实网关。
 
 ## 版本支持
 

@@ -19,7 +19,7 @@ Route MCP traffic, control what each caller can do, and see what actually ran.</
 <p align="center">
   <a href="#quick-start">Quick start</a> · <a href="#architecture">Architecture</a> ·
   <a href="#post-quantum-security">Trust roadmap</a> · <a href="docs/README.md">Docs</a> ·
-  <a href="https://harrisoncn.github.io/sigilrail/">Dashboard demo</a> · <a href="SECURITY.md">Security</a><br>
+  <a href="https://harrisoncn.github.io/sigilrail/dashboard/">Dashboard demo</a> · <a href="SECURITY.md">Security</a><br>
   English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a>
 </p>
 
@@ -76,7 +76,7 @@ you trust, not a filesystem-wide share.
 | Govern a call | Rechecks the final target after rerouting. Configured enforcement modules have explicit failure policies; tool description scanning is opt-in. |
 | Operate the gateway | Exposes health, Prometheus metrics, OpenTelemetry traces, audit metadata and a built-in dashboard. |
 
-The [online dashboard demo](https://harrisoncn.github.io/sigilrail/) uses simulated traffic. It is not a live gateway.
+The [online dashboard demo](https://harrisoncn.github.io/sigilrail/dashboard/) uses simulated traffic. It is not a live gateway.
 
 ## Supported versions
 

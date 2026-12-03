@@ -19,7 +19,7 @@
 <p align="center">
   <a href="docs/README.md">문서</a> ·
   <a href="#빠른-시작">빠른 시작</a> ·
-  <a href="https://harrisoncn.github.io/sigilrail/">라이브 데모</a> ·
+  <a href="https://harrisoncn.github.io/sigilrail/dashboard/">라이브 데모</a> ·
   <a href="#아키텍처">아키텍처</a> ·
   <a href="SECURITY.md">보안</a> ·
   <a href="https://github.com/HarrisonCN/sigilrail/releases">릴리스</a> ·

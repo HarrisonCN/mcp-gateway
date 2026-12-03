@@ -74,4 +74,4 @@ servers and tools.
 
 ## Demo build
 
-`demo/mock.js` replaces `fetch` for the gateway API with an in-browser simulation (servers, tools, request stream, SSE events). The GitHub Pages workflow (`.github/workflows/pages.yml`) injects it before the dashboard script and publishes the result to <https://harrisoncn.github.io/sigilrail/> (it was served at `harrisoncn.github.io/mcp-gateway/` before the repository was renamed). It is not shipped in the npm package or Docker image.
+`demo/mock.js` replaces `fetch` for the gateway API with an in-browser simulation (servers, tools, request stream, SSE events). The GitHub Pages workflow (`.github/workflows/pages.yml`) injects it before the dashboard script and publishes the result to <https://harrisoncn.github.io/sigilrail/dashboard/>, behind the Sigilrail front page (`site/index.html`) at <https://harrisoncn.github.io/sigilrail/>. Old links to a dashboard tab on the front page (`#playground`, `?guide`) are sent on to `dashboard/`. The site was served at `harrisoncn.github.io/mcp-gateway/` before the repository was renamed. It is not shipped in the npm package or Docker image.

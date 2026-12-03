@@ -86,7 +86,7 @@ Narrow the pattern to the one you expect if you pin by version.
 ### GitHub Pages
 
 The demo is published by `.github/workflows/pages.yml`. After the repository rename it is served from
-`https://harrisoncn.github.io/sigilrail/` once the workflow runs again (any push to `dashboard/**` on `main`, or a manual
+`https://harrisoncn.github.io/sigilrail/` once the workflow runs again (any push to `site/**` or `dashboard/**` on `main`, or a manual
 run). The old `harrisoncn.github.io/mcp-gateway/` address stops working, because GitHub does not redirect project Pages.
 
 ### Domains

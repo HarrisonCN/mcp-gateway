@@ -934,9 +934,13 @@
     const zh = (localStorage.getItem('mcp-gateway.lang') || navigator.language || '').startsWith('zh');
     const bar = document.createElement('div');
     bar.setAttribute('role', 'note');
-    bar.style.cssText = 'position:fixed;left:50%;bottom:' + (innerWidth < 760 ? 'calc(78px + env(safe-area-inset-bottom))' : '14px') + ';white-space:nowrap;transform:translateX(-50%);z-index:9999;display:flex;gap:10px;align-items:center;padding:8px 10px 8px 14px;border-radius:999px;font:500 12.5px/1.3 system-ui,-apple-system,sans-serif;color:#fff;background:rgba(17,17,27,.88);box-shadow:0 6px 24px rgba(0,0,0,.25);backdrop-filter:blur(8px);max-width:calc(100vw - 24px)';
+    bar.style.cssText = 'position:fixed;left:50%;bottom:' + (innerWidth < 760 ? 'calc(78px + env(safe-area-inset-bottom))' : '14px') + ';white-space:nowrap;transform:translateX(-50%);z-index:9999;display:flex;gap:10px;align-items:center;padding:8px 10px 8px 14px;border-radius:999px;font:500 12.5px/1.3 system-ui,-apple-system,sans-serif;color:#E8EDF5;background:rgba(9,11,16,.9);border:1px solid rgba(232,237,245,.12);box-shadow:0 6px 24px rgba(0,0,0,.25);backdrop-filter:blur(8px);max-width:calc(100vw - 24px)';
+    // The Pages front page sits one level up from dashboard/ and beside portal.html.
+    const home = /\/dashboard\/(index\.html)?$/.test(location.pathname) ? '../' : './';
+    const link = 'color:#7198FF;text-decoration:none;white-space:nowrap';
     bar.innerHTML = (zh ? '在线演示 · 模拟数据' : 'Live demo · simulated data') +
-      ' <a href="https://github.com/HarrisonCN/sigilrail" style="color:#9ecbff;text-decoration:none;white-space:nowrap">' + (zh ? '自己部署 →' : 'Run your own →') + '</a>' +
+      ' <a href="' + home + '" style="' + link + '">' + (zh ? 'Sigilrail 首页' : 'Sigilrail home') + '</a>' +
+      ' <a href="https://github.com/HarrisonCN/sigilrail" style="' + link + '">' + (zh ? '自己部署 →' : 'Run your own →') + '</a>' +
       '<button type="button" aria-label="Close" style="all:unset;cursor:pointer;padding:0 6px;opacity:.7">✕</button>';
     bar.querySelector('button').onclick = () => bar.remove();
     document.body.appendChild(bar);

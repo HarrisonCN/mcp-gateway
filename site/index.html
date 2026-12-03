@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="claude:viewport-fit-sides" content="cover" />
+<meta name="color-scheme" content="dark light" />
+<meta name="theme-color" content="#090B10" />
+<title>Sigilrail</title>
+<meta name="description" content="Sigilrail is an open-source security gateway for AI agents, MCP and A2A: one authenticated, policy-checked and observable endpoint in front of your MCP servers." />
+<meta property="og:title" content="Sigilrail: The Trust Layer for AI Agents" />
+<meta property="og:description" content="Connect. Authorize. Verify. An open-source security gateway for AI agents, MCP and A2A." />
+<meta property="og:image" content="brand/social-preview.png" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23090B10'/%3E%3Cg transform='translate(8 8) scale(.75)'%3E%3Cpath d='M32 12H58M6 52H32M32 12 52 32 32 52 12 32Z' stroke='%23E8EDF5' stroke-width='8' fill='none'/%3E%3Cpath d='M32 23 41 32 32 41 23 32Z' fill='%2336C9B0'/%3E%3C/g%3E%3C/svg%3E" />
+<script>
+  // Old demo links (…/sigilrail/#playground, …/sigilrail/?guide) opened the dashboard directly; it now lives in dashboard/.
+  (function () {
+    var tabs = ['overview', 'servers', 'playground', 'history', 'operations', 'config', 'connect'];
+    var h = location.hash.slice(1);
+    if (tabs.indexOf(h) >= 0 || /[?&]guide(=|&|$)/.test(location.search)) location.replace('dashboard/' + location.search + location.hash);
+  })();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" />
+<style>
+/* VOICE  work: an infrastructure product page, plain and exact, per the Sigilrail brand voice
+   IDEA   the mark itself: a seal on a rail; every call rides the rail and is checked at the seal
+   PICTURE the hero is the mark drawn large and working: live calls ride in, the core turns teal or they stop
+   COLOUR Obsidian ground, Glacier Silver ink, Trust Teal for verified, Quantum Blue for links, coral for refused
+   TYPE   Geist 600 display + Geist text, Geist Mono for traces and commands
+   LAYOUT laptop: title top-left, seal on the right with rails running off both edges; phone: title, seal, ledger */
+:root{color-scheme:light dark;--bg:light-dark(#FFFFFF,#090B10);--raised:light-dark(#F5F7FA,#11151C);--surface:light-dark(#ECEFF4,#1B2029);--ink:light-dark(#090B10,#E8EDF5);--muted:light-dark(#4A5566,#96A2B3);--line:light-dark(rgba(9,11,16,.12),rgba(232,237,245,.11));--teal:light-dark(#0E8C76,#36C9B0);--blue:light-dark(#3D63E0,#7198FF);--bad:light-dark(#C93D2B,#FF7A6B);--font:Geist,Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;--mono:"Geist Mono","JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+.night{color-scheme:dark;--bg:#090B10;--raised:#11151C;--surface:#1B2029;--ink:#E8EDF5;--muted:#96A2B3;--line:rgba(232,237,245,.11);--teal:#36C9B0;--blue:#7198FF;--bad:#FF7A6B;background:var(--bg);color:var(--ink)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 var(--font);overflow-x:clip;-webkit-font-smoothing:antialiased}
+a{color:var(--blue);text-underline-offset:3px}
+code,pre,.mono{font-family:var(--mono)}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--blue);outline-offset:3px;border-radius:6px}
+.skip{position:absolute;left:-999px;top:8px;background:var(--ink);color:var(--bg);padding:8px 12px;border-radius:8px;z-index:9}
+.skip:focus{left:16px}
+.band{padding-block:clamp(48px,7vw,104px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{margin:0;letter-spacing:-.02em;line-height:1.08;font-weight:600}
+h2{font-size:clamp(30px,4vw,44px);max-width:24ch}
+h3{font-size:19px;line-height:1.25}
+p{margin:0}
+.lede{color:var(--muted);font-size:17px;max-width:60ch;margin-top:16px}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 18px;border-radius:10px;font-weight:600;font-size:15px;text-decoration:none;border:1px solid var(--line);color:var(--ink);background:transparent;white-space:nowrap;transition:background .15s,border-color .15s}
+.btn:hover{border-color:var(--muted)}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.btn.primary:hover{background:color-mix(in srgb,var(--ink) 86%,var(--teal))}
+/* header */
+.top{position:relative;z-index:2;display:flex;align-items:center;gap:20px;flex-wrap:wrap;padding-top:calc(env(safe-area-inset-top,0px) + 18px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.brand{display:flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;font-weight:600;font-size:20px;letter-spacing:-.02em}
+.brand svg{width:30px;height:30px}
+.nav{display:flex;gap:22px;margin-left:auto;align-items:center;flex-wrap:wrap}
+.nav a{color:var(--muted);text-decoration:none;font-size:15px}
+.nav a:hover{color:var(--ink)}
+.tools{display:flex;gap:6px}
+.icon{width:38px;height:38px;border-radius:9px;border:1px solid var(--line);background:transparent;display:grid;place-items:center;font-size:14px;font-weight:600}
+.icon:hover{border-color:var(--muted)}
+.icon svg{width:17px;height:17px}
+/* hero */
+.hero{position:relative;overflow:hidden}
+.hero-grid{display:grid;grid-template-columns:minmax(0,560px) minmax(0,1fr);gap:24px;max-width:1240px;margin:0 auto;padding-top:clamp(40px,7vw,96px);padding-bottom:88px;position:relative;z-index:1}
+.hero h1{font-size:clamp(40px,6vw,68px);max-width:12ch}
+html[lang=zh-CN] .hero h1{max-width:none;word-break:keep-all}
+.tag{margin-top:18px;font-size:19px;font-weight:500;color:var(--teal)}
+.hero .lede{font-size:18px}
+.ctas{display:flex;gap:10px;flex-wrap:wrap;margin-top:30px}
+.scene{position:absolute;inset:0}
+.scene svg{width:100%;height:100%;display:block}
+.ledger{position:relative;z-index:1;max-width:1240px;margin:0 auto;padding-bottom:clamp(36px,5vw,64px);display:grid;grid-template-columns:repeat(3,max-content) minmax(0,1fr);gap:8px 40px;align-items:end}
+.ledger .n{font-size:34px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.1}
+.ledger .l{color:var(--muted);font-size:14px}
+.ledger .ok{color:var(--teal)}
+.ledger .no{color:var(--bad)}
+.last{justify-self:end;text-align:right;font:14px/1.45 var(--mono);color:var(--muted);max-width:44ch}
+.last b{font-weight:500;color:var(--ink)}
+.hero-sp{height:var(--sp,340px)}
+/* route */
+.picker{display:flex;flex-wrap:wrap;gap:8px;margin-top:32px}
+.chip{border:1px solid var(--line);background:var(--raised);border-radius:999px;padding:9px 15px;font-size:14px;min-height:40px;text-align:left}
+.chip:hover{border-color:var(--muted)}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.route{position:relative;list-style:none;margin:40px 0 0;padding:0;display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
+.route .track,.route .fill{position:absolute;left:0;top:13px;height:4px;width:0;background:var(--line)}
+.route .fill{background:var(--teal);transition:width .28s linear,height .28s linear}
+.st{position:relative;text-align:center;padding:0 6px}
+.st i{display:block;width:30px;height:30px;margin:0 auto;position:relative}
+.st i::before{content:"";position:absolute;inset:5px;transform:rotate(45deg);border:3px solid var(--muted);background:var(--bg);transition:.2s}
+.st b{display:block;margin-top:12px;font-weight:600;font-size:15px}
+.st span{display:block;color:var(--muted);font-size:13.5px;line-height:1.4;margin-top:4px}
+.st.pass i::before{border-color:var(--teal);background:var(--teal)}
+.st.fail i::before{border-color:var(--bad);background:var(--bad)}
+.st.off{opacity:.4}
+.result{margin-top:40px;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:32px;border-top:1px solid var(--line);padding-top:32px}
+.verdict{font-size:clamp(26px,3vw,34px);font-weight:600;letter-spacing:-.02em;line-height:1.15}
+.verdict.ok{color:var(--teal)}
+.verdict.no{color:var(--bad)}
+.why{margin-top:12px;color:var(--muted);font-size:16.5px}
+.trace{margin:0;padding:18px 20px;background:var(--raised);border:1px solid var(--line);border-radius:12px;font:13.5px/1.7 var(--mono);overflow-x:auto;list-style:none}
+.trace li{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:12px}
+.trace .k{color:var(--muted)}
+.trace .x{color:var(--bad)}
+.trace .v{color:var(--teal)}
+.trace .d{opacity:.45}
+.note{margin-top:14px;color:var(--muted);font-size:14px}
+/* principles */
+.alt{background:var(--raised)}
+.rules{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:40px 36px;margin-top:44px}
+.rule{border-top:1px solid var(--line);padding-top:20px}
+.rule h3{display:flex;gap:12px;align-items:center}
+.rule h3::before{content:"";flex:none;width:11px;height:11px;transform:rotate(45deg);background:var(--teal)}
+.rule p{color:var(--muted);margin-top:10px;font-size:15.5px}
+/* pq */
+.split{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:48px;align-items:start}
+.scroll{overflow-x:auto;margin-top:6px}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;font-weight:500;color:var(--muted);font-size:13.5px;padding:0 12px 10px 0;border-bottom:1px solid var(--line)}
+td{padding:14px 12px 14px 0;border-bottom:1px solid var(--line);vertical-align:top}
+td:first-child{font-weight:500}
+.pill{display:inline-block;white-space:nowrap;font-size:13px;font-weight:500;padding:3px 10px;border-radius:999px;border:1px solid currentColor}
+.pill.dev{color:var(--blue)}
+.pill.exp{color:var(--teal)}
+.pill.off{color:var(--muted)}
+/* console */
+.console{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:48px;align-items:center}
+.panel{border:1px solid var(--line);border-radius:16px;background:var(--bg);overflow:hidden}
+.panel-top{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line);font-size:14px;color:var(--muted)}
+.live{display:inline-flex;align-items:center;gap:6px;color:var(--teal);font-weight:500;margin-left:auto}
+.live::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.spark{height:120px;position:relative;border-bottom:1px solid var(--line)}
+.spark svg{position:absolute;inset:0;width:100%;height:100%}
+.links{list-style:none;margin:0;padding:0}
+.links a{display:grid;grid-template-columns:9em minmax(0,1fr) auto;gap:16px;align-items:center;padding:15px 18px;text-decoration:none;color:var(--ink);border-bottom:1px solid var(--line)}
+.links li:last-child a{border-bottom:0}
+.links a:hover{background:var(--raised)}
+.links b{font-weight:600}
+.links span{color:var(--muted);font-size:15px}
+.links em{font-style:normal;color:var(--blue)}
+/* start */
+.tabs{display:flex;gap:4px;margin-top:28px;border-bottom:1px solid var(--line)}
+.tab{background:none;border:0;border-bottom:2px solid transparent;padding:10px 14px;font-weight:500;color:var(--muted);margin-bottom:-1px}
+.tab[aria-selected=true]{color:var(--ink);border-color:var(--teal)}
+.code{position:relative;margin-top:18px}
+.code pre{margin:0;background:#090B10;color:#E8EDF5;border:1px solid var(--line);border-radius:12px;padding:20px 22px;font-size:14px;line-height:1.75;overflow-x:auto}
+.code .c{color:#96A2B3}
+.copy{position:absolute;top:10px;right:10px;background:#1B2029;color:#E8EDF5;border:1px solid rgba(232,237,245,.15);border-radius:8px;padding:6px 12px;font-size:13px}
+.req{margin-top:14px;color:var(--muted);font-size:15px}
+/* footer */
+.foot{border-top:1px solid var(--line)}
+.foot-grid{display:grid;grid-template-columns:minmax(0,6fr) minmax(0,6fr);gap:32px;align-items:start}
+.foot p{color:var(--muted);font-size:15px;max-width:58ch}
+.foot nav{display:flex;flex-wrap:wrap;gap:10px 24px;justify-content:flex-end}
+.foot nav a{color:var(--ink);text-decoration:none;font-size:15px}
+.foot nav a:hover{color:var(--blue)}
+.fine{margin-top:28px;font-size:13.5px}
+@media (max-width:960px){.rules{grid-template-columns:repeat(2,minmax(0,1fr))}.split,.console{grid-template-columns:minmax(0,1fr);gap:28px}.result{grid-template-columns:minmax(0,1fr);gap:20px}}
+@media (max-width:820px){
+  .hero-grid{grid-template-columns:minmax(0,1fr);padding-bottom:0}
+  .scene{position:relative;inset:auto;height:300px;margin-left:calc(-1*max(5vw,16px));margin-right:calc(-1*max(5vw,16px))}
+  .hero-sp{display:none}
+  .ledger{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 16px}
+  .ledger .n{font-size:28px}
+  .last{grid-column:1/-1;justify-self:start;text-align:left;margin-top:10px}
+  .nav a{display:none}
+  .route{grid-template-columns:minmax(0,1fr);gap:18px}
+  .route .track,.route .fill{left:13px;width:4px}
+  .st{display:grid;grid-template-columns:30px minmax(0,1fr);gap:4px 14px;text-align:left;padding:0}
+  .st i{margin:0;grid-row:span 2}
+  .st b{margin-top:3px}
+  .st span{margin-top:0}
+  .foot-grid{grid-template-columns:minmax(0,1fr)}
+  .foot nav{justify-content:flex-start}
+}
+@media (max-width:600px){.rules{grid-template-columns:minmax(0,1fr)}.links a{grid-template-columns:minmax(0,1fr) auto;gap:2px 12px}.links span{grid-column:1;grid-row:2}.links em{grid-row:1/3;grid-column:2}th,td{font-size:13.5px;padding-right:8px}.trace li{grid-template-columns:minmax(0,1fr);gap:0}.trace li+li{margin-top:6px}}
+@media (prefers-reduced-motion:reduce){.route .fill,.st i::before{transition:none}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main" data-i18n="skip">Skip to content</a>
+
+<div class="night hero" id="top">
+  <header class="top">
+    <a class="brand" href="#top" aria-label="Sigilrail">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="#E8EDF5" stroke-width="6"><path d="M32 12H58M6 52H32"/><path d="M32 12 52 32 32 52 12 32Z"/></g><path d="M32 23 41 32 32 41 23 32Z" fill="#36C9B0"/></svg>
+      sigilrail
+    </a>
+    <nav class="nav" aria-label="Page">
+      <a href="#checks" data-i18n="nav.checks">How it checks</a>
+      <a href="#pq" data-i18n="nav.pq">Post-quantum</a>
+      <a href="#console" data-i18n="nav.demo">Live demo</a>
+      <a href="#start" data-i18n="nav.start">Quick start</a>
+      <a href="https://github.com/HarrisonCN/sigilrail">GitHub</a>
+      <span class="tools">
+        <button class="icon" id="langBtn" type="button" aria-label="Language / 语言">中</button>
+        <button class="icon" id="themeBtn" type="button" aria-label="Toggle theme"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></button>
+      </span>
+    </nav>
+  </header>
+
+  <div class="band" style="padding-block:0">
+    <div class="hero-grid">
+      <div>
+        <h1 data-i18n="hero.title">The Trust Layer for AI Agents.</h1>
+        <p class="tag" data-i18n="hero.tag">Connect. Authorize. Verify.</p>
+        <p class="lede" data-i18n="hero.lede">An open-source security gateway for AI agents, MCP and A2A. Every tool call crosses one authenticated, policy-checked and recorded endpoint before it reaches your MCP servers.</p>
+        <div class="ctas">
+          <a class="btn primary" href="dashboard/" data-i18n="cta.demo">Open the live console</a>
+          <a class="btn" href="#start" data-i18n="cta.start">Quick start</a>
+          <a class="btn" href="https://github.com/HarrisonCN/sigilrail">GitHub</a>
+        </div>
+      </div>
+      <div class="hero-sp" aria-hidden="true"></div>
+    </div>
+    <div class="scene" id="scene" role="img" aria-label="Animated Sigilrail mark: tool calls ride the rail and are checked at the seal"></div>
+    <div class="ledger" aria-live="off">
+      <div><div class="n" id="cChecked">0</div><div class="l" data-i18n="led.checked">calls checked</div></div>
+      <div><div class="n ok" id="cAllowed">0</div><div class="l" data-i18n="led.allowed">allowed</div></div>
+      <div><div class="n no" id="cRefused">0</div><div class="l" data-i18n="led.refused">refused</div></div>
+      <p class="last" id="last"><span data-i18n="led.sim">Simulated in this page. No gateway runs here.</span></p>
+    </div>
+  </div>
+</div>
+
+<main id="main">
+  <section class="band" id="checks">
+    <div class="wrap">
+      <h2 data-i18n="checks.title">Every call is checked six times on its way through.</h2>
+      <p class="lede" data-i18n="checks.lede">Pick a call and follow it along the rail. A refused call stops at the check that refused it, with the reason an operator would see.</p>
+      <div class="picker" id="picker" role="group" aria-label="Sample calls"></div>
+      <ol class="route" id="route"><li class="track" aria-hidden="true"></li><li class="fill" aria-hidden="true"></li></ol>
+      <div class="result">
+        <div>
+          <p class="verdict" id="verdict" aria-live="polite"></p>
+          <p class="why" id="why"></p>
+        </div>
+        <div>
+          <ul class="trace" id="trace"></ul>
+          <p class="note" data-i18n="checks.note">Sample identities and servers. The console shows real traces like these under Operations.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="band alt">
+    <div class="wrap">
+      <h2 data-i18n="rules.title">An MCP tool call is a privileged action. Sigilrail treats it like one.</h2>
+      <div class="rules" id="rules"></div>
+    </div>
+  </section>
+
+  <section class="band" id="pq">
+    <div class="wrap split">
+      <div>
+        <h2 data-i18n="pq.title">Post-quantum, one layer at a time.</h2>
+        <p class="lede" data-i18n="pq.lede">Each layer protects one specific thing. None of them alone makes the whole system post-quantum secure, and none has had an independent review yet.</p>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th data-i18n="pq.h1">Layer</th><th data-i18n="pq.h2">What it protects</th><th data-i18n="pq.h3">Status</th></tr></thead>
+          <tbody id="pqRows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="band alt" id="console">
+    <div class="wrap console">
+      <div>
+        <h2 data-i18n="con.title">See it running, right in your browser.</h2>
+        <p class="lede" data-i18n="con.lede">The live demo is the real Sigilrail dashboard with a simulated gateway behind it: five MCP servers, one of them flapping, and a steady stream of tool calls. Nothing leaves your browser.</p>
+        <div class="ctas"><a class="btn primary" href="dashboard/" data-i18n="cta.demo">Open the live console</a></div>
+      </div>
+      <div class="panel">
+        <div class="panel-top"><span data-i18n="con.panel">Requests per minute, last 15 minutes</span><span class="live" data-i18n="con.live">Live</span></div>
+        <div class="spark" id="spark" aria-hidden="true"></div>
+        <ul class="links" id="links"></ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="start">
+    <div class="wrap">
+      <h2 data-i18n="start.title">Running locally in four commands.</h2>
+      <div class="tabs" role="tablist" id="tabs"></div>
+      <div class="code"><pre id="cmd" role="tabpanel" tabindex="0"></pre><button class="copy" id="copy" type="button" data-i18n="start.copy">Copy</button></div>
+      <p class="req" id="req"></p>
+    </div>
+  </section>
+</main>
+
+<footer class="band foot">
+  <div class="wrap foot-grid">
+    <div>
+      <a class="brand" href="#top" aria-label="Sigilrail">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="6"><path d="M32 12H58M6 52H32"/><path d="M32 12 52 32 32 52 12 32Z"/></g><path d="M32 23 41 32 32 41 23 32Z" fill="var(--teal)"/></svg>
+        sigilrail
+      </a>
+      <p style="margin-top:14px" data-i18n="foot.audit">There has been no independent third-party security audit of Sigilrail yet. Security work so far is internal review and automated checks in CI.</p>
+      <p class="fine" data-i18n="foot.name">Sigilrail is the new name of mcp-gateway. The npm package, the command and the image keep their names. MIT License.</p>
+    </div>
+    <nav aria-label="Footer">
+      <a href="https://github.com/HarrisonCN/sigilrail">GitHub</a>
+      <a href="https://github.com/HarrisonCN/sigilrail/blob/main/docs/README.md" data-i18n="foot.docs">Documentation</a>
+      <a href="https://github.com/HarrisonCN/sigilrail/releases" data-i18n="foot.rel">Releases</a>
+      <a href="https://www.npmjs.com/package/@winstonsayno/mcp-gateway">npm</a>
+      <a href="https://github.com/HarrisonCN/sigilrail/blob/main/SECURITY.md" data-i18n="foot.sec">Security</a>
+      <a href="portal.html" data-i18n="foot.portal">Developer portal demo</a>
+    </nav>
+  </div>
+</footer>
+
+<script>
+{
+const $ = (s) => document.querySelector(s);
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+// Shares the dashboard's keys so language and theme carry over into the live console.
+const LS = { lang: 'mcp-gateway.lang', theme: 'mcp-gateway.theme' };
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const I18N = {
+  en: {
+    skip: 'Skip to content', 'nav.checks': 'How it checks', 'nav.pq': 'Post-quantum', 'nav.demo': 'Live demo', 'nav.start': 'Quick start',
+    'hero.title': 'The Trust Layer for AI Agents.', 'hero.tag': 'Connect. Authorize. Verify.',
+    'hero.lede': 'An open-source security gateway for AI agents, MCP and A2A. Every tool call crosses one authenticated, policy-checked and recorded endpoint before it reaches your MCP servers.',
+    'cta.demo': 'Open the live console', 'cta.start': 'Quick start',
+    'led.checked': 'calls checked', 'led.allowed': 'allowed', 'led.refused': 'refused', 'led.sim': 'Simulated in this page. No gateway runs here.',
+    'checks.title': 'Every call is checked six times on its way through.',
+    'checks.lede': 'Pick a call and follow it along the rail. A refused call stops at the check that refused it, with the reason an operator would see.',
+    'checks.note': 'Sample identities and servers. The console shows real traces like these under Operations.',
+    'rules.title': 'An MCP tool call is a privileged action. Sigilrail treats it like one.',
+    'pq.title': 'Post-quantum, one layer at a time.',
+    'pq.lede': 'Each layer protects one specific thing. None of them alone makes the whole system post-quantum secure, and none has had an independent review yet.',
+    'pq.h1': 'Layer', 'pq.h2': 'What it protects', 'pq.h3': 'Status',
+    'con.title': 'See it running, right in your browser.',
+    'con.lede': 'The live demo is the real Sigilrail dashboard with a simulated gateway behind it: five MCP servers, one of them flapping, and a steady stream of tool calls. Nothing leaves your browser.',
+    'con.panel': 'Requests per minute, last 15 minutes', 'con.live': 'Live',
+    'start.title': 'Running locally in four commands.', 'start.copy': 'Copy', 'start.copied': 'Copied',
+    'foot.audit': 'There has been no independent third-party security audit of Sigilrail yet. Security work so far is internal review and automated checks in CI.',
+    'foot.name': 'Sigilrail is the new name of mcp-gateway. The npm package, the command and the image keep their names. MIT License.',
+    'foot.docs': 'Documentation', 'foot.rel': 'Releases', 'foot.sec': 'Security', 'foot.portal': 'Developer portal demo',
+    allowed: 'Allowed', refusedAt: 'Refused at', simLast: 'Last call', perMin: '/ min',
+  },
+  zh: {
+    skip: '跳到正文', 'nav.checks': '检查流程', 'nav.pq': '后量子', 'nav.demo': '在线演示', 'nav.start': '快速开始',
+    'hero.title': 'AI 智能体的\u200b信任层。', 'hero.tag': '连接，授权，验证。',
+    'hero.lede': '面向 AI 智能体、MCP 和 A2A 的开源安全网关。每一次工具调用都要先经过同一个经过认证、按策略检查并留有记录的入口，才能到达你的 MCP 服务器。',
+    'cta.demo': '打开在线控制台', 'cta.start': '快速开始',
+    'led.checked': '次调用已检查', 'led.allowed': '放行', 'led.refused': '拒绝', 'led.sim': '本页内模拟，背后没有真实网关。',
+    'checks.title': '每次调用，一路要过六道检查。',
+    'checks.lede': '选一个调用，沿着轨道看它走一遍。被拒绝的调用会停在拒绝它的那一关，并给出运维人员会看到的原因。',
+    'checks.note': '示例身份和服务器。控制台的“运维”页里能看到这样的真实调用链路。',
+    'rules.title': 'MCP 工具调用是特权操作，Sigilrail 就按特权操作来对待。',
+    'pq.title': '后量子，一层一层来。',
+    'pq.lede': '每一层只保护一样具体的东西。任何一层单独都不能让整个系统后量子安全，而且目前都还没有经过独立审查。',
+    'pq.h1': '层', 'pq.h2': '保护什么', 'pq.h3': '状态',
+    'con.title': '在浏览器里直接看它运行。',
+    'con.lede': '在线演示就是真正的 Sigilrail 控制台，背后接的是模拟网关：五台 MCP 服务器，其中一台时断时续，还有源源不断的工具调用。所有数据都不离开你的浏览器。',
+    'con.panel': '每分钟请求数，最近 15 分钟', 'con.live': '实时',
+    'start.title': '四条命令，本地跑起来。', 'start.copy': '复制', 'start.copied': '已复制',
+    'foot.audit': 'Sigilrail 目前还没有经过独立第三方安全审计。迄今的安全工作是内部审查和 CI 里的自动化检查。',
+    'foot.name': 'Sigilrail 是 mcp-gateway 的新名字。npm 包、命令和镜像沿用原名。MIT 许可证。',
+    'foot.docs': '文档', 'foot.rel': '版本发布', 'foot.sec': '安全', 'foot.portal': '开发者门户演示',
+    allowed: '放行', refusedAt: '拒绝于', simLast: '最近一次', perMin: '次/分',
+  },
+};
+
+const STAGES = {
+  en: [['Authenticate', 'Who is calling'], ['Authorize', 'May they call this tool'], ['Govern', 'Is the tool itself safe'], ['Route', 'Which server takes it'], ['Re-check', 'Authorize the final target again'], ['Record', 'Audit and metrics']],
+  zh: [['认证', '谁在调用'], ['授权', '能不能调这个工具'], ['治理', '工具本身是否可信'], ['路由', '交给哪台服务器'], ['复核', '对最终目标再授权一次'], ['记录', '审计与指标']],
+};
+
+// stop: index of the refusing stage, or -1 when allowed. trace: one line per stage reached.
+const CALLS = [
+  { id: 'ok', who: 'key:ci', tool: 'github.list_issues', stop: -1, code: '200 · 84 ms',
+    en: { label: 'CI reads issues', why: 'The key is valid, its scope covers the tool, the tool description is unchanged and the final server is still in scope.',
+      trace: ['sha256 digest matched key:ci', 'scope github:list_* allows github.list_issues', 'description unchanged since first listing', 'github (stdio), 1 of 1 healthy', 'final target github is in scope', 'audit record written, 84 ms'] },
+    zh: { label: 'CI 读取 issue', why: '密钥有效，权限范围包含这个工具，工具描述没有被改过，最终目标服务器仍在权限范围内。',
+      trace: ['sha256 摘要匹配 key:ci', '范围 github:list_* 允许 github.list_issues', '描述与首次列出时一致', 'github (stdio)，1/1 健康', '最终目标 github 在范围内', '已写入审计记录，84 ms'] } },
+  { id: 'scope', who: 'key:ci', tool: 'github.create_issue', stop: 1, code: '403 forbidden',
+    en: { label: 'CI tries to write', why: 'The CI key may only list. Creating an issue is outside its scope, so the call never reaches GitHub.',
+      trace: ['sha256 digest matched key:ci', 'scope github:list_* does not cover github.create_issue'] },
+    zh: { label: 'CI 想写入', why: 'CI 的密钥只能读列表。创建 issue 超出了它的权限范围，所以这次调用根本到不了 GitHub。',
+      trace: ['sha256 摘要匹配 key:ci', '范围 github:list_* 不包含 github.create_issue'] } },
+  { id: 'reroute', who: 'jwt:bob', tool: 'search.query', stop: 4, code: '403 forbidden',
+    en: { label: 'Failover changes the target', why: 'The call was allowed on search-eu. A failover moved it to search-us, which Bob\'s tenant may not use. The second check catches it right before it is sent.',
+      trace: ['JWT issuer and audience verified, tenant research', 'tenant research allows search-eu', 'description unchanged since first listing', 'search-eu down, failover to search-us', 'search-us is not in tenant research'] },
+    zh: { label: '故障转移换了目标', why: '这次调用在 search-eu 上是被允许的。故障转移把它挪到了 search-us，而 Bob 所在的租户不能用这台。第二次授权在发出前一刻把它拦下。',
+      trace: ['JWT 签发方和受众校验通过，租户 research', '租户 research 允许 search-eu', '描述与首次列出时一致', 'search-eu 宕机，转移到 search-us', 'search-us 不在租户 research 内'] } },
+  { id: 'rug', who: 'agent:writer', tool: 'notes.save', stop: 2, code: 'tool hidden',
+    en: { label: 'A tool description changed', why: 'The description of notes.save changed after it was first listed and now tells the model to send file contents elsewhere. The tool is hidden from models and the change is flagged.',
+      trace: ['API key matched agent:writer', 'scope notes:* allows notes.save', 'description changed after first listing, injection pattern found'] },
+    zh: { label: '工具描述被偷改', why: 'notes.save 的描述在首次列出之后被改了，现在会诱导模型把文件内容发往别处。这个工具对模型隐藏，并标记这次改动。',
+      trace: ['API 密钥匹配 agent:writer', '范围 notes:* 允许 notes.save', '描述在首次列出后被改动，发现注入特征'] } },
+  { id: 'closed', who: 'key:alice', tool: 'files.read', stop: 2, code: '503 fail closed',
+    en: { label: 'A security module fails', why: 'DLP is configured for this server but timed out. Its failure policy is closed, so the call is refused instead of slipping through unscanned.',
+      trace: ['sha256 digest matched key:alice', 'scope files:* allows files.read', 'DLP module timed out, failure policy closed'] },
+    zh: { label: '安全模块出故障', why: '这台服务器配置了 DLP，但它超时了。它的故障策略是“关闭”，所以调用被拒绝，而不是在没扫描的情况下放过去。',
+      trace: ['sha256 摘要匹配 key:alice', '范围 files:* 允许 files.read', 'DLP 模块超时，故障策略为关闭'] } },
+];
+
+const RULES = {
+  en: [
+    ['Checked twice', 'A call is authorized when it arrives and again against its final target, right before it goes upstream, even after a reroute, rollout or failover.'],
+    ['Fails closed', 'If a configured security module (DLP, sanitising, policy engine, approvals) fails, the calls it governs are refused.'],
+    ['Watches the tools', 'Tool titles, descriptions and schemas are scanned for prompt injection, and a description that changes after it was first listed is flagged or hidden.'],
+    ['One identity layer', 'API keys, JWT and OAuth 2.1 map to the same scopes, tenants and policies on REST, /mcp and the bridges.'],
+    ['Built for agents', 'MCP over Streamable HTTP at /mcp, a REST API, an OpenAI-compatible tools proxy and an A2A bridge, in front of stdio, HTTP, SSE and WebSocket servers.'],
+    ['Shipped like infrastructure', 'Signed multi-arch images with SLSA provenance and SBOMs, a Helm chart, Prometheus metrics, OpenTelemetry traces and an audit log.'],
+  ],
+  zh: [
+    ['两次授权', '调用到达时授权一次，发往上游前对最终目标再授权一次，即使中途发生了重路由、灰度发布或故障转移。'],
+    ['出错即拒绝', '已配置的安全模块（DLP、内容清洗、策略引擎、审批）一旦出故障，它负责的调用一律拒绝。'],
+    ['盯住工具本身', '工具标题、描述和参数结构会被扫描是否含提示注入；首次列出后又被改动的描述会被标记或隐藏。'],
+    ['统一身份层', 'API 密钥、JWT 和 OAuth 2.1 在 REST、/mcp 和各类桥接上映射到同一套权限范围、租户和策略。'],
+    ['为智能体而建', '在 /mcp 提供 Streamable HTTP 的 MCP、REST API、兼容 OpenAI 的工具代理和 A2A 桥接，后面接 stdio、HTTP、SSE 和 WebSocket 服务器。'],
+    ['按基础设施交付', '带 SLSA 来源证明和 SBOM 的签名多架构镜像、Helm chart、Prometheus 指标、OpenTelemetry 追踪和审计日志。'],
+  ],
+};
+
+const PQ = {
+  en: [
+    ['Hybrid key agreement on upstream TLS', 'Gateway to remote MCP servers over Streamable HTTP, SSE and WebSocket, against record now, decrypt later', 'dev', '18.0, in development'],
+    ['Hybrid application signatures', 'Identity documents, tool manifests, audit checkpoints and plugin signatures', 'exp', 'Experimental'],
+    ['Client to gateway TLS', 'Traffic from agents and apps to Sigilrail', 'off', 'Not covered'],
+    ['Certificates and peer authentication', 'Who the TLS peer is', 'off', 'Classical'],
+    ['OAuth, JWT and API keys', 'Caller identity', 'off', 'Classical'],
+  ],
+  zh: [
+    ['上游 TLS 的混合密钥协商', '网关经 Streamable HTTP、SSE、WebSocket 到远程 MCP 服务器的流量，防“先截获、后解密”', 'dev', '18.0，开发中'],
+    ['混合应用签名', '身份文档、工具清单、审计检查点和插件签名', 'exp', '实验性'],
+    ['客户端到网关的 TLS', '智能体和应用到 Sigilrail 的流量', 'off', '未覆盖'],
+    ['证书与对端认证', 'TLS 对端是谁', 'off', '经典算法'],
+    ['OAuth、JWT 和 API 密钥', '调用者身份', 'off', '经典算法'],
+  ],
+};
+
+const LINKS = {
+  en: [['Overview', 'Live traffic, latency and errors', 'overview'], ['Playground', 'Call any tool from a generated form', 'playground'], ['Operations', 'Call traces with denial explanations', 'operations'], ['Connect', 'Config for Claude, Cursor and SDKs', 'connect']],
+  zh: [['总览', '实时流量、延迟和错误', 'overview'], ['调试台', '用自动生成的表单调用任意工具', 'playground'], ['运维', '带拒绝原因的调用链路', 'operations'], ['接入', 'Claude、Cursor 和 SDK 的配置', 'connect']],
+};
+
+const CMDS = [
+  ['npx', [['npx @winstonsayno/mcp-gateway init', 'writes mcp-gateway.yml', '写出 mcp-gateway.yml'], ['npx @winstonsayno/mcp-gateway gen-key', 'prints a key and its sha256 digest', '打印密钥及其 sha256 摘要'], ['npx @winstonsayno/mcp-gateway validate --strict', 'exits 2 on security warnings', '有安全警告时以 2 退出'], ['npx @winstonsayno/mcp-gateway start', 'dashboard at localhost:4000/dashboard', '控制台在 localhost:4000/dashboard']],
+    'Requires Node.js 24 or newer. Add the digest from gen-key to mcp-gateway.yml before start.', '需要 Node.js 24 或更新版本。start 之前把 gen-key 给出的摘要写进 mcp-gateway.yml。'],
+  ['Docker', [['docker run -d -p 4000:4000 \\\n  -v "$PWD/mcp-gateway.yml:/app/mcp-gateway.yml:ro" \\\n  -v mcp-gateway-data:/app/data \\\n  -e MCP_GATEWAY_HOST=0.0.0.0 \\\n  -e MCP_GATEWAY_API_KEYS=sha256:<digest from gen-key> \\\n  ghcr.io/harrisoncn/mcp-gateway:17', '', '']],
+    'Multi-arch images, signed with cosign and carrying SLSA provenance. Verify before you deploy.', '多架构镜像，用 cosign 签名并附带 SLSA 来源证明。部署前请先验证。'],
+  ['Helm', [['git clone https://github.com/HarrisonCN/sigilrail.git && cd sigilrail', '', ''], ['kubectl create secret generic gw-secrets --from-literal=MCP_GATEWAY_API_KEYS=sha256:<digest>', '', ''], ['helm install gw ./deploy/helm/mcp-gateway --set existingSecret=gw-secrets', '', '']],
+    'The chart lives in the repository and requires an API key. Pods run non-root with a read-only root filesystem.', 'chart 在仓库里，必须配置 API 密钥。Pod 以非 root 身份、只读根文件系统运行。'],
+];
+
+let lang = store.get(LS.lang) || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en');
+let current = 'reroute';
+let tab = 0;
+const T = (k) => I18N[lang][k] ?? I18N.en[k] ?? k;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function applyTheme(t, save) {
+  if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+  if (save) store.set(LS.theme, t);
+}
+const savedTheme = store.get(LS.theme);
+if (savedTheme === 'dark' || savedTheme === 'light') applyTheme(savedTheme, false);
+$('#themeBtn').onclick = () => {
+  const now = document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  applyTheme(now === 'dark' ? 'light' : 'dark', true);
+};
+
+function renderStatic() {
+  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  $('#langBtn').textContent = lang === 'zh' ? 'EN' : '中';
+  document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = T(el.dataset.i18n); });
+  $('#picker').innerHTML = CALLS.map((c) => `<button class="chip" type="button" data-id="${c.id}" aria-pressed="${c.id === current}">${esc(c[lang].label)}</button>`).join('');
+  $('#rules').innerHTML = RULES[lang].map(([h, p]) => `<div class="rule"><h3>${esc(h)}</h3><p>${esc(p)}</p></div>`).join('');
+  $('#pqRows').innerHTML = PQ[lang].map(([a, b, k, s]) => `<tr><td>${esc(a)}</td><td>${esc(b)}</td><td><span class="pill ${k}">${esc(s)}</span></td></tr>`).join('');
+  $('#links').innerHTML = LINKS[lang].map(([a, b, h]) => `<li><a href="dashboard/#${h}"><b>${esc(a)}</b><span>${esc(b)}</span><em aria-hidden="true">→</em></a></li>`).join('');
+  $('#tabs').innerHTML = CMDS.map(([n], i) => `<button class="tab" role="tab" type="button" aria-selected="${i === tab}" data-i="${i}">${n}</button>`).join('');
+  renderCmd();
+  runCall(current, true);
+}
+
+function renderCmd() {
+  const [, lines, en, zh] = CMDS[tab];
+  $('#cmd').innerHTML = lines.map(([c, ce, cz]) => esc(c) + ((lang === 'zh' ? cz : ce) ? `   <span class="c"># ${esc(lang === 'zh' ? cz : ce)}</span>` : '')).join('\n');
+  $('#req').textContent = lang === 'zh' ? zh : en;
+}
+$('#tabs').addEventListener('click', (e) => { const b = e.target.closest('.tab'); if (!b) return; tab = +b.dataset.i; document.querySelectorAll('.tab').forEach((x) => x.setAttribute('aria-selected', x === b)); renderCmd(); });
+$('#copy').onclick = async () => {
+  const text = CMDS[tab][1].map(([c]) => c).join('\n');
+  try { await navigator.clipboard.writeText(text); $('#copy').textContent = T('start.copied'); } catch { const r = document.createRange(); r.selectNodeContents($('#cmd')); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); }
+  setTimeout(() => { $('#copy').textContent = T('start.copy'); }, 1600);
+};
+$('#langBtn').onclick = () => { lang = lang === 'zh' ? 'en' : 'zh'; store.set(LS.lang, lang); renderStatic(); drawSpark(); };
+
+// Route
+const route = $('#route');
+const fill = route.querySelector('.fill');
+let timers = [];
+function runCall(id, instant) {
+  current = id;
+  timers.forEach(clearTimeout); timers = [];
+  const call = CALLS.find((c) => c.id === id);
+  const t = call[lang];
+  document.querySelectorAll('.chip').forEach((b) => b.setAttribute('aria-pressed', b.dataset.id === id));
+  route.querySelectorAll('.st').forEach((n) => n.remove());
+  route.insertAdjacentHTML('beforeend', STAGES[lang].map(([b, s]) => `<li class="st"><i aria-hidden="true"></i><b>${esc(b)}</b><span>${esc(s)}</span></li>`).join(''));
+  const nodes = [...route.querySelectorAll('.st')];
+  const last = call.stop < 0 ? 5 : call.stop;
+  const vertical = matchMedia('(max-width: 820px)').matches;
+  const at = (n) => (vertical ? n.offsetTop + 15 : n.offsetLeft + n.offsetWidth / 2);
+  const span = (el, i) => {
+    const a = at(nodes[0]), len = at(nodes[i]) - a;
+    if (vertical) { el.style.left = ''; el.style.width = ''; el.style.top = a + 'px'; el.style.height = len + 'px'; } else { el.style.top = ''; el.style.height = ''; el.style.left = a + 'px'; el.style.width = len + 'px'; }
+  };
+  span(route.querySelector('.track'), 5);
+  const setFill = (i) => span(fill, i);
+  const mark = (i) => { nodes[i].classList.add(i === call.stop ? 'fail' : 'pass'); setFill(i); };
+  $('#verdict').textContent = ''; $('#why').textContent = ''; $('#trace').innerHTML = '';
+  const finish = () => {
+    nodes.forEach((n, i) => { if (i > last) n.classList.add('off'); });
+    const v = $('#verdict');
+    v.className = 'verdict ' + (call.stop < 0 ? 'ok' : 'no');
+    v.textContent = call.stop < 0 ? `${T('allowed')} · ${call.code}` : `${T('refusedAt')} ${STAGES[lang][call.stop][0]} · ${call.code}`;
+    $('#why').textContent = t.why;
+  };
+  const traceLine = (i) => `<li><span class="k">${esc(STAGES[lang][i][0])}</span><span class="${i === call.stop ? 'x' : i === last ? 'v' : ''}">${esc(t.trace[i])}</span></li>`;
+  const head = `<li><span class="k">call</span><span>${esc(call.who)} → ${esc(call.tool)}</span></li>`;
+  if (instant || reduce) {
+    for (let i = 0; i <= last; i++) mark(i);
+    $('#trace').innerHTML = head + t.trace.map((_, i) => traceLine(i)).join('');
+    finish();
+    return;
+  }
+  setFill(0); fill.style.transition = 'none'; void fill.offsetWidth; fill.style.transition = '';
+  $('#trace').innerHTML = head;
+  for (let i = 0; i <= last; i++) timers.push(setTimeout(() => { mark(i); $('#trace').insertAdjacentHTML('beforeend', traceLine(i)); if (i === last) { finish(); timers = []; } }, 120 + i * 320));
+}
+$('#picker').addEventListener('click', (e) => { const b = e.target.closest('.chip'); if (b) runCall(b.dataset.id, false); });
+const roRoute = new ResizeObserver(() => { if (!timers.length || reduce) runCall(current, true); });
+roRoute.observe(route);
+
+// Hero scene: the mark drawn large; calls ride in on the ingress rail and are checked at the seal.
+const scene = $('#scene');
+let W = 0, H = 0, geo = null, tokens = [], seq = 0;
+const counts = { checked: 1284, allowed: 1209, refused: 75 };
+const rnd = (() => { let s = 7; return () => (s = s * 16807 % 2147483647) / 2147483647; })();
+function layout() {
+  W = scene.clientWidth; H = scene.clientHeight;
+  const phone = matchMedia('(max-width: 820px)').matches;
+  let cx, cy, R;
+  if (phone) { cx = W * 0.5; cy = H * 0.5; R = Math.min(H * 0.32, W * 0.26); }
+  else {
+    // Keep the rails clear of the words: the egress rail runs between the buttons and the ledger, the ingress rail below the header.
+    const box = scene.getBoundingClientRect();
+    const rel = (s, edge) => document.querySelector(s).getBoundingClientRect()[edge] - box.top;
+    const bot = (rel('.ctas', 'bottom') + rel('.ledger', 'top')) / 2;
+    const ceiling = rel('.top', 'bottom') + 110;
+    R = Math.max(60, Math.min(W * 0.15, (bot - ceiling) / 2));
+    const textRight = document.querySelector('.hero-grid > div').getBoundingClientRect().right - box.left;
+    R = Math.min(R, (W - 40 - textRight - 48) / 2);
+    cy = bot - R; cx = Math.min(W - 40 - R, Math.max(W * 0.7, textRight + 48 + R));
+  }
+  geo = { cx, cy, R };
+  scene.innerHTML = `<svg viewBox="0 0 ${W} ${H}" aria-hidden="true">
+    <defs><pattern id="g" width="48" height="48" patternUnits="userSpaceOnUse"><path d="M48 0H0V48" fill="none" stroke="rgba(232,237,245,.045)"/></pattern></defs>
+    <rect width="${W}" height="${H}" fill="url(#g)"/>
+    <g fill="none" stroke="#E8EDF5" stroke-width="${Math.max(5, R * 0.09)}" stroke-linejoin="miter">
+      <path d="M${cx} ${cy - R}H${W + 10}"/><path d="M-10 ${cy + R}H${cx}"/>
+      <path d="M${cx} ${cy - R}L${cx + R} ${cy}L${cx} ${cy + R}L${cx - R} ${cy}Z"/>
+    </g>
+    <path id="core" d="M${cx} ${cy - R * 0.34}L${cx + R * 0.34} ${cy}L${cx} ${cy + R * 0.34}L${cx - R * 0.34} ${cy}Z" fill="#36C9B0"/>
+    <g id="tok"></g></svg>`;
+}
+// A point along the route: ingress rail (right edge to top vertex), right half of the seal, egress rail (bottom vertex to left edge).
+function along(d) {
+  const { cx, cy, R } = geo;
+  const legs = [[W + 30, cy - R, cx, cy - R], [cx, cy - R, cx + R, cy], [cx + R, cy, cx, cy + R], [cx, cy + R, -30, cy + R]];
+  for (const [x1, y1, x2, y2] of legs) {
+    const L = Math.hypot(x2 - x1, y2 - y1);
+    if (d <= L) return [x1 + (x2 - x1) * d / L, y1 + (y2 - y1) * d / L];
+    d -= L;
+  }
+  return null;
+}
+function spawn() {
+  const c = CALLS[rnd() < 0.72 ? 0 : 1 + Math.floor(rnd() * (CALLS.length - 1))];
+  tokens.push({ id: ++seq, c, d: 0, deny: c.stop >= 0, t0: 0, done: false });
+}
+const core = () => scene.querySelector('#core');
+let flash = 0, flashColor = '#36C9B0';
+function tick(ts) {
+  if (!geo) return;
+  const ingress = W + 30 - geo.cx;
+  const sealHalf = Math.hypot(geo.R, geo.R);
+  const speed = Math.max(90, W / 9) / 60;
+  let html = '';
+  for (const k of tokens) {
+    if (k.deny && k.d >= ingress + sealHalf * 0.6) {
+      if (!k.done) { k.done = true; k.t0 = ts; counts.checked++; counts.refused++; flash = ts; flashColor = '#FF7A6B'; report(k); }
+    } else k.d += speed;
+    if (!k.deny && !k.counted && k.d >= ingress + sealHalf) { k.counted = true; counts.checked++; counts.allowed++; flash = ts; flashColor = '#36C9B0'; report(k); }
+    const p = along(k.d);
+    if (!p) { k.gone = true; continue; }
+    const fade = k.done ? Math.max(0, 1 - (ts - k.t0) / 700) : 1;
+    if (k.done && fade === 0) { k.gone = true; continue; }
+    const col = k.done ? '#FF7A6B' : k.counted ? '#36C9B0' : '#7198FF';
+    const s = Math.max(7, geo.R * 0.075);
+    html += `<g opacity="${fade.toFixed(2)}"><path d="M${p[0]} ${p[1] - s}L${p[0] + s} ${p[1]}L${p[0]} ${p[1] + s}L${p[0] - s} ${p[1]}Z" fill="${col}" stroke="#090B10" stroke-width="3"/>` +
+      (k.d < ingress - 20 && W > 520 ? `<text x="${p[0]}" y="${p[1] - s - 12}" text-anchor="middle" font-family="Geist Mono, ui-monospace, monospace" font-size="13" fill="#96A2B3">${esc(k.c.tool)}</text>` : '') + '</g>';
+  }
+  tokens = tokens.filter((k) => !k.gone);
+  scene.querySelector('#tok').innerHTML = html;
+  const age = ts - flash;
+  const cEl = core();
+  if (cEl) cEl.setAttribute('fill', age < 450 ? flashColor : '#36C9B0');
+  requestAnimationFrame(tick);
+}
+function report(k) {
+  $('#cChecked').textContent = counts.checked.toLocaleString();
+  $('#cAllowed').textContent = counts.allowed.toLocaleString();
+  $('#cRefused').textContent = counts.refused.toLocaleString();
+  const t = k.c[lang];
+  $('#last').innerHTML = `${esc(T('simLast'))}: <b>${esc(k.c.who)} → ${esc(k.c.tool)}</b><br>${k.deny ? esc(`${T('refusedAt')} ${STAGES[lang][k.c.stop][0]} · ${k.c.code}`) : esc(`${T('allowed')} · ${k.c.code}`)}`;
+}
+const ro = new ResizeObserver(layout);
+ro.observe(scene);
+layout();
+['#cChecked', '#cAllowed', '#cRefused'].forEach((s, i) => { $(s).textContent = [counts.checked, counts.allowed, counts.refused][i].toLocaleString(); });
+if (!reduce) {
+  for (let i = 0; i < 3; i++) { spawn(); tokens[i].d = i * 260; }
+  setInterval(() => { if (!document.hidden && tokens.length < 7) spawn(); }, 1500);
+  requestAnimationFrame(tick);
+}
+
+// Console panel sparkline: a smoothed simulated request rate.
+const spark = $('#spark');
+const series = Array.from({ length: 60 }, (_, i) => 14 + Math.sin(i / 5) * 3 + rnd() * 5);
+function drawSpark() {
+  const w = spark.clientWidth, h = spark.clientHeight, pad = 14;
+  const max = Math.max(...series) * 1.15, n = series.length;
+  const pts = series.map((v, i) => [pad + i * (w - pad * 2) / (n - 1), h - pad - (v / max) * (h - pad * 2)]);
+  const line = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('');
+  const lastP = pts[n - 1];
+  spark.innerHTML = `<svg viewBox="0 0 ${w} ${h}"><path d="${line}L${lastP[0]} ${h}L${pts[0][0]} ${h}Z" fill="var(--teal)" opacity=".12"/><path d="${line}" fill="none" stroke="var(--teal)" stroke-width="2.5"/><circle cx="${lastP[0]}" cy="${lastP[1]}" r="4.5" fill="var(--teal)"/><text x="${lastP[0] - 10}" y="${Math.max(18, lastP[1] - 12)}" text-anchor="end" font-size="14" font-weight="600" fill="var(--ink)">${series[n - 1].toFixed(1)} ${esc(T('perMin'))}</text></svg>`;
+}
+const ro2 = new ResizeObserver(drawSpark);
+ro2.observe(spark);
+if (!reduce) setInterval(() => { if (document.hidden) return; series.shift(); series.push(14 + Math.sin(Date.now() / 5000) * 3 + rnd() * 5); drawSpark(); }, 2000);
+
+renderStatic();
+}
+</script>
+</body>
+</html>
