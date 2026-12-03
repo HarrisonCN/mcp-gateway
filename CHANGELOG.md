@@ -39,6 +39,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See the [post-quantum security foundation](docs/v18/security-foundation.md) for migration details.
 
+## [18.0.0-rc.2] - 2026-12-03
+
+Testing-only candidate. The stable npm channel and existing compatibility names are unchanged.
+
+### Added
+- Opt-in runtime cryptographic policy for MCP upstream connections, with policy-bound TLS
+  evidence and no weaker replica policy. This is connection-level enforcement, not user- or
+  tenant-level authorization. See [Phase III](docs/v18/security-runtime-phase3.md).
+- Local SQLite public trust history for the existing PQ CLI, including an independently
+  pinned Ed25519 witness receipt and offline Audit V2 verification against witnessed trust.
+  See [Phase IV](docs/v18/security-trust-phase4.md).
+
+### Hardened
+- Validate SQLite recovery state and authenticate canonical trust rows before parsing their
+  snapshots. Existing receipt and snapshot formats are unchanged. See [Phase V](docs/v18/security-fabric-phase5.md).
+
+This candidate does not include automated trust freshness, distributed key revocation,
+or live Audit V2. The stable assurance gates remain open.
+
 ## [17.1.2] - 2026-12-02
 
 ### Fixed
