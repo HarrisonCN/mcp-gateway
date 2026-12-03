@@ -24,3 +24,5 @@ Use a protected local directory and SQLite-consistent backups. An unexpected sid
 Run the known-behavior checks with `npm exec -- vitest run test/durable-trust-phase4.test.ts`. This is not cross-platform qualification, formal verification or an independent review. Gate A (72-hour dedicated hardware), Gate B (fixed-hardware performance) and Gate C (independent audit) remain open.
 
 Next: introduce an independently administered single-writer authority that validates transitions before issuing receipts, pairs authoritative reads with explicit freshness checks, and can never silently fork on restore. Do not archive terminal key history until a separately witnessed compaction boundary demonstrably preserves permanent denial of retired key components where required by policy.
+
+See [Phase VI operational trust authority](security-authority-phase6.md) for the local service, manual release pin, and remaining witness limits.

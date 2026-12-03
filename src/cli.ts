@@ -946,6 +946,31 @@ durableTrustOptions(pqTrustCmd.command('apply <snapshot>').description('Import a
 durableTrustOptions(pqTrustCmd.command('verify').description('Verify the local store against the independently pinned current receipt'))
   .action((opts: DurableTrustCliOptions) => durableTrustCli(opts));
 
+const pqAuthority = pqCmd.command('authority').description('Operate a local single-writer trust authority');
+for (const command of ['init', 'start'] as const) {
+  pqAuthority.command(command + ' <config>')
+    .description(command === 'init' ? 'Exclusively create an empty store and print the initial pin' : 'Start the loopback authority using a preprovisioned store and independent pin')
+    .option('--json', 'Print startup or bootstrap status as JSON')
+    .action(async (file: string, opts: { json?: boolean }) => {
+      try {
+        const { initializeLocalAuthority, startLocalAuthority } = await import('./security/trust-authority.js');
+        if (command === 'init') {
+          // Pin metadata, never keys or signing credentials.
+          console.log(JSON.stringify(initializeLocalAuthority(file)));
+        } else {
+          const server = await startLocalAuthority(file);
+          const addr = server.address();
+          if (!addr || typeof addr === 'string') throw new Error('Unexpected authority address');
+          console.log(opts.json ? JSON.stringify({ ok: true, host: addr.address, port: addr.port }) : `Trust authority listening on ${addr.address}:${addr.port}`);
+        }
+      } catch {
+        if (opts.json) console.log(JSON.stringify({ ok: false, problem: 'AuthorityUnavailable' }));
+        else logger.error('Cannot operate the trust authority: invalid local configuration, key, store, pin, or listener');
+        process.exitCode = 1;
+      }
+    });
+}
+
 pqCmd.command('audit').description('Offline post-quantum audit operations')
   .command('verify <checkpoints>')
   .description('Verify v2 checkpoints against independently pinned public trust and optional anchors')
