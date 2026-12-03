@@ -1,13 +1,13 @@
 name: Dashboard demo (GitHub Pages)
 
-# Publishes the dashboard with an in-browser simulated backend
-# (dashboard/demo/mock.js) to GitHub Pages. No gateway runs; all data is
-# generated in the visitor's browser.
+# Publishes the Sigilrail front page (site/index.html) and, under dashboard/,
+# the dashboard with an in-browser simulated backend (dashboard/demo/mock.js)
+# to GitHub Pages. No gateway runs; all data is generated in the visitor's browser.
 # Requires Settings → Pages → Source: "GitHub Actions".
 on:
   push:
     branches: [main]
-    paths: [dashboard/**, .github/workflows/pages.yml]
+    paths: [site/**, dashboard/**, assets/brand/**, .github/workflows/pages.yml]
   workflow_dispatch:
 
 permissions:
@@ -28,11 +28,14 @@ jobs:
       - uses: actions/checkout@v7
       - name: Assemble _site
         run: |
-          mkdir -p _site
+          mkdir -p _site/dashboard _site/brand
+          # Front page (site/index.html), a static showcase with no backend.
+          cp site/index.html _site/index.html
+          cp assets/brand/social-preview.png assets/brand/favicon.svg assets/brand/logo-mark.svg _site/brand/
           cp dashboard/demo/mock.js _site/demo.js
-          # Load the simulated backend before the dashboard script.
-          awk 'BEGIN{d=0} /^<script>/ && !d {print "<script src=\"demo.js\"></script>"; d=1} {print}' dashboard/index.html > _site/index.html
-          grep -q 'src="demo.js"' _site/index.html
+          # Live console at dashboard/: load the simulated backend before the dashboard script.
+          awk 'BEGIN{d=0} /^<script>/ && !d {print "<script src=\"../demo.js\"></script>"; d=1} {print}' dashboard/index.html > _site/dashboard/index.html
+          grep -q 'src="../demo.js"' _site/dashboard/index.html
           # Developer portal (3.8) with the same simulated backend.
           awk 'BEGIN{d=0} /^<script>/ && !d {print "<script src=\"demo.js\"></script>"; d=1} {print}' dashboard/portal.html > _site/portal.html
           grep -q 'src="demo.js"' _site/portal.html

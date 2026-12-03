@@ -297,7 +297,7 @@ claude mcp add --transport http sigilrail http://localhost:4000/mcp --header "Au
 ## 控制面板
 
 `/dashboard` 上的内置 Web 界面提供引导式配置、实时流量、延迟与错误、服务器健康状态、工具调试台和请求历史。
-[在线演示](https://harrisoncn.github.io/sigilrail/)运行的是同一个控制面板，数据在你的浏览器里模拟生成，背后没有真实网关。
+[在线演示](https://harrisoncn.github.io/sigilrail/dashboard/)运行的是同一个控制面板，数据在你的浏览器里模拟生成，背后没有真实网关。
 
 <p align="center"><img alt="控制面板概览（截图摄于改名之前）" src="docs/images/dashboard-overview.png" width="820"></p>
 

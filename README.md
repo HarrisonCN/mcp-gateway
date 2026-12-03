@@ -332,7 +332,7 @@ Details: [post-quantum security foundation](docs/v18/security-foundation.md) ·
 ## Dashboard
 
 The built-in web UI at `/dashboard` covers guided setup, live traffic, latency and errors, server health, a tool
-playground and request history. The [live demo](https://harrisoncn.github.io/sigilrail/) runs the same dashboard with
+playground and request history. The [live demo](https://harrisoncn.github.io/sigilrail/dashboard/) runs the same dashboard with
 simulated data in your browser; no gateway runs behind it.
 
 <p align="center"><img alt="Dashboard overview (screenshot taken before the rename)" src="docs/images/dashboard-overview.png" width="820"></p>
