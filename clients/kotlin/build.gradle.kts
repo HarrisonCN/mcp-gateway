@@ -48,7 +48,7 @@ publishing {
             pom {
                 name.set("mcp-gateway-client")
                 description.set("Kotlin / JVM / Android client for mcp-gateway (REST API + MCP over /mcp).")
-                url.set("https://github.com/HarrisonCN/mcp-gateway")
+                url.set("https://github.com/HarrisonCN/sigilrail")
                 licenses {
                     license {
                         name.set("MIT License")
@@ -63,9 +63,9 @@ publishing {
                     }
                 }
                 scm {
-                    url.set("https://github.com/HarrisonCN/mcp-gateway")
-                    connection.set("scm:git:https://github.com/HarrisonCN/mcp-gateway.git")
-                    developerConnection.set("scm:git:ssh://git@github.com/HarrisonCN/mcp-gateway.git")
+                    url.set("https://github.com/HarrisonCN/sigilrail")
+                    connection.set("scm:git:https://github.com/HarrisonCN/sigilrail.git")
+                    developerConnection.set("scm:git:ssh://git@github.com/HarrisonCN/sigilrail.git")
                 }
             }
         }

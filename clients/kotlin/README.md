@@ -1,6 +1,6 @@
 # mcp-gateway Kotlin client
 
-JVM / Android client for [mcp-gateway](https://github.com/HarrisonCN/mcp-gateway), built on
+JVM / Android client for [Sigilrail](https://github.com/HarrisonCN/sigilrail) (formerly mcp-gateway), built on
 [OkHttp](https://square.github.io/okhttp/) and [kotlinx.serialization](https://github.com/Kotlin/kotlinx.serialization).
 Java 11 bytecode, Kotlin 1.9, no reflection — works on Android (API 21+) and any JVM 11+.
 

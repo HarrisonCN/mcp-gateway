@@ -13,7 +13,7 @@ What is produced for each release, how it is checked, and how to verify it yours
 
 ```bash
 cosign verify ghcr.io/harrisoncn/mcp-gateway:17 \
-  --certificate-identity-regexp '^https://github.com/HarrisonCN/mcp-gateway/.github/workflows/docker.yml@' \
+  --certificate-identity-regexp '^https://github.com/HarrisonCN/(mcp-gateway|sigilrail)/.github/workflows/docker.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -31,7 +31,7 @@ docker buildx imagetools inspect ghcr.io/harrisoncn/mcp-gateway:17 --format '{{ 
 
 ```bash
 V=10.4.0
-curl -sLO https://github.com/HarrisonCN/mcp-gateway/releases/download/v$V/SHA256SUMS
+curl -sLO https://github.com/HarrisonCN/sigilrail/releases/download/v$V/SHA256SUMS
 npm pack @winstonsayno/mcp-gateway@$V && grep "winstonsayno-mcp-gateway-$V.tgz" SHA256SUMS | sha256sum -c -
 ```
 

@@ -101,7 +101,7 @@ describe('docs-check', () => {
       expect(t, f).not.toMatch(/not enabled yet|pending enablement|private reporting is disabled|尚未启用/i);
     }
     const sec = readFileSync(join(root, 'SECURITY.md'), 'utf8');
-    expect(sec).toContain('https://github.com/HarrisonCN/mcp-gateway/security/advisories/new');
+    expect(sec).toContain('https://github.com/HarrisonCN/sigilrail/security/advisories/new');
     expect(sec).toMatch(/private vulnerability reporting is enabled/i);
     expect(sec).toMatch(/no independent third-party (security )?audit/i);
     expect(readFileSync(join(root, 'README.md'), 'utf8')).toMatch(/no independent third-party audit/i);

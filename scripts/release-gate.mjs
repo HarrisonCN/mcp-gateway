@@ -84,7 +84,7 @@ async function main() {
     console.error('usage: release-gate.mjs <sha> [--repo owner/name] [--wait seconds] [--interval seconds] [--json]');
     process.exit(2);
   }
-  const repo = opt('--repo', 'HarrisonCN/mcp-gateway');
+  const repo = opt('--repo', 'HarrisonCN/sigilrail');
   const deadline = Date.now() + Number(opt('--wait', '0')) * 1000;
   const interval = Number(opt('--interval', '30')) * 1000;
   const policy = loadPolicy(opt('--policy'));

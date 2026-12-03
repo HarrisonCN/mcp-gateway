@@ -24,8 +24,9 @@ RUN npm run build
 
 FROM ${NODE_IMAGE} AS runner
 
-LABEL org.opencontainers.image.source="https://github.com/HarrisonCN/mcp-gateway" \
-      org.opencontainers.image.description="Gateway for MCP servers: routing, auth, rate limits, monitoring, /mcp endpoint" \
+LABEL org.opencontainers.image.source="https://github.com/HarrisonCN/sigilrail" \
+      org.opencontainers.image.title="Sigilrail" \
+      org.opencontainers.image.description="Sigilrail (formerly mcp-gateway): security gateway for AI agents, MCP and A2A with auth, policy, rate limits and observability" \
       org.opencontainers.image.licenses="MIT"
 
 WORKDIR /app
