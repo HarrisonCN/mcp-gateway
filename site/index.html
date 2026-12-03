@@ -69,7 +69,7 @@ p{margin:0}
 .hero{position:relative;overflow:hidden}
 .hero-grid{display:grid;grid-template-columns:minmax(0,560px) minmax(0,1fr);gap:24px;max-width:1240px;margin:0 auto;padding-top:clamp(40px,7vw,96px);padding-bottom:88px;position:relative;z-index:1}
 .hero h1{font-size:clamp(40px,6vw,68px);max-width:12ch}
-html[lang=zh-CN] .hero h1{max-width:7em}
+html[lang=zh-CN] .hero h1{max-width:none;word-break:keep-all}
 .tag{margin-top:18px;font-size:19px;font-weight:500;color:var(--teal)}
 .hero .lede{font-size:18px}
 .ctas{display:flex;gap:10px;flex-wrap:wrap;margin-top:30px}
@@ -350,7 +350,7 @@ const I18N = {
   },
   zh: {
     skip: '跳到正文', 'nav.checks': '检查流程', 'nav.pq': '后量子', 'nav.demo': '在线演示', 'nav.start': '快速开始',
-    'hero.title': 'AI 智能体的信任层。', 'hero.tag': '连接，授权，验证。',
+    'hero.title': 'AI 智能体的\u200b信任层。', 'hero.tag': '连接，授权，验证。',
     'hero.lede': '面向 AI 智能体、MCP 和 A2A 的开源安全网关。每一次工具调用都要先经过同一个经过认证、按策略检查并留有记录的入口，才能到达你的 MCP 服务器。',
     'cta.demo': '打开在线控制台', 'cta.start': '快速开始',
     'led.checked': '次调用已检查', 'led.allowed': '放行', 'led.refused': '拒绝', 'led.sim': '本页内模拟，背后没有真实网关。',
