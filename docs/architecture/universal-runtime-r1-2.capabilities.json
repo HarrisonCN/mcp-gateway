@@ -46,7 +46,20 @@
     },
     {
       "id": "live-audit-v2",
-      "status": "Planned"
+      "status": "Runtime Integrated",
+      "source": [
+        "src/security/workload-execution-ledger.ts",
+        "src/security/workload-execution-journal.ts",
+        "src/security/runtime-trust.ts"
+      ],
+      "entry": "/api/v1/workload/api-upstreams/call",
+      "boundary": "Opt-in local execution chain and V2 checkpoint signatures by current audit-signer; independent witness absent",
+      "test": "test/workload-connect-ix.test.ts",
+      "limitations": [
+        "Experimental",
+        "Unsigned tail and completeness unknown",
+        "No independent audit witness or rollback guarantee"
+      ]
     },
     {
       "id": "remote-workload-admission",
@@ -78,7 +91,7 @@
       ],
       "limitations": [
         "Experimental",
-        "Not a signed Audit V2 log, independent witness, distributed ledger or completeness proof"
+        "Local execution records; no distributed ledger or completeness proof"
       ]
     }
   ]

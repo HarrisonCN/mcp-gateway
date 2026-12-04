@@ -3,7 +3,7 @@ import { authorize, clientPrincipal } from '../auth/authorizer.js';
 import { evaluatePolicy } from '../policy/tool-policy.js';
 import { hash } from '../security/witness-v2.js';
 import { ExecutionScheduler } from '../runtime/execution-scheduler.js';
-import { challengeInput, workloadArgumentsDigest, workloadCall, WorkloadProofs } from '../security/workload-proof.js';
+import { challengeInput, statusArguments, workloadArgumentsDigest, workloadCall, WorkloadProofs } from '../security/workload-proof.js';
 import type { WorkloadBinding } from '../security/runtime-trust.js';
 import type { FeatureContext } from '../gateway/features.js';
 import type { Router } from 'express';
@@ -139,7 +139,7 @@ export async function callApiUpstream(cfg: GatewayConfig, tool: string, args: Re
 }
 
 async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<string, unknown>, fetchImpl: typeof fetch,
-  authorizeDispatch?: Gate, cancellation?: AbortSignal): Promise<CallOutcome | undefined> {
+  authorizeDispatch?: Gate, cancellation?: AbortSignal, observe?: (state: 'attempted' | 'response-observed') => void): Promise<CallOutcome | undefined> {
   const registered = resolveOperation(cfg, tool);
   if (!registered) return undefined;
   const { upstream: u, url } = registered;
@@ -152,6 +152,7 @@ async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<
   let res: Response;
   const deadline = AbortSignal.timeout(u.timeoutMs);
   try {
+    observe?.('attempted');
     res = await fetchImpl(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json', ...(u.kind === 'grpc' ? { 'connect-protocol-version': '1' } : {}), ...u.headers },
@@ -159,6 +160,7 @@ async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<
       signal: cancellation ? AbortSignal.any([deadline, cancellation]) : deadline,
       redirect: 'error',
     });
+    observe?.('response-observed');
   } catch (e) {
     return fail('unavailable', `upstream ${u.id} unreachable: ${(e as Error).message}`);
   }
@@ -215,6 +217,41 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     if (!challenge) return void res.status(403).json({ error: 'workload-not-authorized' });
     res.json(challenge);
   });
+  if (ctx.workloadEvidence) {
+    const journal = ctx.workloadEvidence;
+    const lookupInput = challengeInput.pick({ workload: true }).extend(statusArguments.shape).strict();
+    router.post('/status-challenge', (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      if (!loopback(req.socket.remoteAddress)) return void res.sendStatus(403);
+      const input = lookupInput.safeParse(req.body);
+      const generation = ctx.reloadState?.().generation;
+      if (!input.success || generation === undefined) return void res.sendStatus(400);
+      // A challenge never looks up an execution, and cannot reveal whether it exists.
+      const digest = workloadArgumentsDigest({ executionId: input.data.executionId })!;
+      const challenge = proofs.issue(input.data.workload, digest, generation, w => allowed(ctx.config(), w), true);
+      if (!challenge) return void res.status(403).json({ error: 'workload-not-authorized' });
+      res.json(challenge);
+    });
+    router.post('/status', (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      if (!loopback(req.socket.remoteAddress)) return void res.sendStatus(403);
+      const input = workloadCall.safeParse(req.body);
+      const generation = ctx.reloadState?.().generation;
+      if (!input.success || generation === undefined) return void res.sendStatus(400);
+      const verified = proofs.verify(input.data, generation, w => allowed(ctx.config(), w), true);
+      if (!verified) return void res.status(403).json({ error: 'workload-not-authorized' });
+      try {
+        const { binding, challenge } = verified;
+        const evidence = journal.lookup(statusArguments.parse(input.data.arguments).executionId, {
+          domain: challenge.domain, tenant: binding.tenant, workload: binding.id, subject: binding.subject, operation: challenge.operation,
+        });
+        if (!evidence) return void res.status(404).json({ error: 'execution-not-found' });
+        res.json(evidence);
+      } catch {
+        res.status(503).json({ error: 'workload-evidence-unavailable', retryable: false });
+      }
+    });
+  }
   router.post('/call', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     if (!loopback(req.socket.remoteAddress)) return void res.sendStatus(403);
@@ -239,8 +276,9 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     const disconnected = () => { if (!res.writableFinished) controller.abort(); };
     res.once('close', disconnected);
     const journal = ctx.workloadEvidence;
-    let intent: number | undefined;
-    let dispatchAllowed = false;
+    let intent: ReturnType<NonNullable<typeof journal>['begin']> | undefined;
+    let attempted = false;
+    let responseObserved = false;
     let evidenceUnavailable = false;
     try {
       const result = await scheduler.run(binding.tenant, until, controller.signal, () =>
@@ -257,26 +295,41 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
           if (!permit.consume(actual, controller.signal)) return 'workload-not-authorized';
           if (!journal) return undefined;
           try {
-            intent = journal.begin({ protocol: registered.protocol, generation, workload: binding.id,
-              tenant: binding.tenant, operation: challenge.operation });
+            const { revision } = trust.status();
+            if (!revision) return 'workload-not-authorized';
+            intent = journal.begin({ protocol: registered.protocol, generation, revision, workload: binding.id,
+              domain: challenge.domain, tenant: binding.tenant, subject: binding.subject, operation: challenge.operation });
+            journal.dispatchBoundary(intent);
           } catch {
             evidenceUnavailable = true;
             return 'workload-evidence-unavailable';
           }
           // Synchronous persistence can cross a security deadline. Re-check the live policy before sending bytes.
-          dispatchAllowed = !controller.signal.aborted && permitted();
-          return dispatchAllowed ? undefined : 'workload-not-authorized';
-        }, controller.signal));
+          return !controller.signal.aborted && permitted() ? undefined : 'workload-not-authorized';
+        }, controller.signal, state => { if (state === 'attempted') attempted = true; else responseObserved = true; }));
       const out = result.admitted ? result.value : undefined;
-      if (journal && intent !== undefined) {
-        try { journal.finish(intent, !dispatchAllowed ? 'not-dispatched' : out?.success ? 'returned-success' : 'failed-or-unknown'); }
+      const state = !attempted ? 'not-dispatched' : responseObserved ? 'upstream-response-observed' : 'outcome-unknown';
+      if (journal && intent) {
+        try { journal.finish(intent, state, out?.success === true); }
         catch { evidenceUnavailable = true; }
+        if (!evidenceUnavailable && trust.workloadAuditConfigured) {
+          // A checkpoint is a distinct assurance layer; failure leaves the recorded tail unsigned.
+          try { journal.checkpoint(head => trust.signWorkloadCheckpoint(head)); }
+          catch { /* The evidence itself remains durable. Export reports the actual signed coverage. */ }
+        }
       }
       if (res.destroyed) return;
-      if (evidenceUnavailable) return void res.status(503).json({ error: 'workload-evidence-unavailable' });
-      if (!result.admitted) return void res.sendStatus(result.reason === 'busy' ? 429 : 403);
-      if (!out || (!out.success && out.error.code === 'dispatch_denied')) return void res.status(403).json({ error: 'workload-not-authorized' });
-      if (!out.success) return void res.status(502).json({ error: 'workload-upstream-failed' });
+      if (intent) res.set('Sigilrail-Execution-Id', intent.executionId);
+      const evidence = { executionId: intent?.executionId, state, retryable: false };
+      if (evidenceUnavailable) return void res.status(503).json({
+        error: attempted ? 'workload-evidence-commit-failed' : 'workload-intent-unavailable',
+        ...evidence, evidence: 'incomplete', externalOutcome: attempted ? 'unknown' : 'not-dispatched',
+      });
+      if (!result.admitted) return void res.status(result.reason === 'busy' ? 429 : 403).json({
+        error: result.reason === 'busy' ? 'workload-queue-full' : 'workload-expired-or-cancelled', ...evidence,
+      });
+      if (!out || (!out.success && out.error.code === 'dispatch_denied')) return void res.status(403).json({ error: 'workload-not-authorized', ...evidence });
+      if (!out.success) return void res.status(502).json({ error: 'workload-upstream-failed', ...evidence, externalOutcome: attempted ? 'unknown' : 'not-dispatched' });
       res.json({ success: true, result: out.result });
     } finally {
       res.off('close', disconnected);

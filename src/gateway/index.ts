@@ -305,9 +305,10 @@ export class Gateway {
       throw new Error('Workload proof ingress requires explicit IPv4 loopback binding');
     }
     const evidenceFile = this.config.runtimeTrust?.workloadEvidenceFile;
+    if ((runtimeTrust?.workloadAuditConfigured || runtimeTrust?.workloadEvidenceStream) && !evidenceFile) throw new Error('A workload audit signer requires a local execution journal');
     if (evidenceFile && !runtimeTrust?.workloadAudience) throw new Error('Workload evidence requires witnessed workload ingress');
     const workloadEvidence = evidenceFile
-      ? new (await import('../security/workload-execution-journal.js')).WorkloadExecutionJournal(evidenceFile) : undefined;
+      ? new (await import('../security/workload-execution-journal.js')).WorkloadExecutionJournal(evidenceFile, false, runtimeTrust?.workloadEvidenceStream) : undefined;
     this.started = true;
     logger.setLevel(this.config.logLevel ?? 'info');
     this.stateStore = this.options.stateStore ?? createStateStore(this.config.state, this.config.configDir ?? process.cwd());

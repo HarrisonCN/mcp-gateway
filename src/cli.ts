@@ -1037,8 +1037,8 @@ pqWitness.command('verify <publication>').description('Verify V2 signatures, roo
     } catch { console.error(JSON.stringify({ ok: false, problem: 'WitnessRejected' })); process.exitCode = 1; }
   });
 
-pqCmd.command('audit').description('Offline post-quantum audit operations')
-  .command('verify <checkpoints>')
+const auditCmd = pqCmd.command('audit').description('Offline post-quantum audit operations');
+auditCmd.command('verify <checkpoints>')
   .description('Verify v2 checkpoints against independently pinned public trust and optional anchors')
   .option('--trust <file>', 'Trusted public snapshot JSON')
   .option('--trust-sha256 <hex>', 'Expected SHA-256 from an independent channel')
@@ -1094,6 +1094,57 @@ pqCmd.command('audit').description('Offline post-quantum audit operations')
       process.exitCode = 1;
     }
   });
+auditCmd.command('export-workload <database>')
+  .description('Export a protected local execution ledger and any signed checkpoints as JSON')
+  .option('--checkpoints-only', 'Export only the checkpoints for pq audit verify')
+  .action(async (database: string, opts) => {
+    try {
+      const { WorkloadExecutionJournal } = await import('./security/workload-execution-journal.js');
+      const bundle = new WorkloadExecutionJournal(database, true).exportLocal();
+      console.log(JSON.stringify(opts.checkpointsOnly ? bundle.checkpoints : bundle));
+    } catch {
+      console.log(JSON.stringify({ ok: false, error: 'cannot-export-workload-evidence' }));
+      process.exitCode = 1;
+    }
+  });
+
+auditCmd.command('verify-workload <export-file>')
+  .description('Verify a local execution chain and optionally its checkpoint signatures, never completeness')
+  .requiredOption('--stream <id>', 'Independently obtained expected stream ID')
+  .option('--trust <file>', 'Trusted public snapshot for checkpoint verification')
+  .option('--trust-sha256 <hex>', 'Expected trust snapshot hash from an independent channel')
+  .option('--domain <id>', 'Expected audit trust domain')
+  .option('--subject <id>', 'Expected audit signer')
+  .action(async (file: string, opts) => {
+    try {
+      const { readBoundedJson } = await import('./security/trusted-input.js');
+      const { verifyExecutionEntries } = await import('./security/workload-execution-ledger.js');
+      const bundle = readBoundedJson(file, 32 * 1024 * 1024) as { stream?: string; entries?: unknown; checkpoints?: unknown };
+      if (bundle?.stream !== opts.stream || !Array.isArray(bundle.entries) || !Array.isArray(bundle.checkpoints)) {
+        throw new Error('Invalid workload evidence bundle');
+      }
+      const coverage = verifyExecutionEntries(bundle.entries, opts.stream, bundle.checkpoints);
+      const verifyOptions = [opts.trust, opts.trustSha256, opts.domain, opts.subject];
+      if (!verifyOptions.some(v => v !== undefined)) {
+        console.log(JSON.stringify({ ok: true, ...coverage }));
+        return;
+      }
+      if (!verifyOptions.every(v => typeof v === 'string' && v.length > 0) || !/^[a-f0-9]{64}$/.test(opts.trustSha256)) {
+        throw new Error('Provide all independently pinned signature verification inputs');
+      }
+      const { TrustStore } = await import('./security/trust-store.js');
+      const { verifyCheckpointsV2 } = await import('./security/audit-checkpoints.js');
+      const trust = new TrustStore(readBoundedJson(opts.trust, 10 * 1024 * 1024, opts.trustSha256), 1);
+      const signatures = verifyCheckpointsV2(bundle.checkpoints, trust, { stream: opts.stream, instance: opts.stream,
+        domain: opts.domain, subject: opts.subject, tenant: null }, { backend: 'native' });
+      console.log(JSON.stringify({ ...coverage, ok: signatures.ok, signature: signatures.ok ? 'verified' : 'rejected', signatures }));
+      if (!signatures.ok) process.exitCode = 1;
+    } catch {
+      console.log(JSON.stringify({ ok: false, error: 'cannot-verify-workload-evidence', completeness: 'unknown' }));
+      process.exitCode = 1;
+    }
+  });
+
 pqCmd
   .command('keygen')
   .description('Generate an Ed25519 + ML-DSA hybrid key (features.pqIdentity.keyFile, plugin sign --pq-key)')

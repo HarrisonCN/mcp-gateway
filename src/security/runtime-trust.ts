@@ -4,9 +4,12 @@ import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
 import { loadSqlite } from '../monitor/audit.js';
 import { databasePath, requireRollbackJournal } from './durable-trust.js';
+import { signCheckpointV2 } from './audit-checkpoints.js';
+import { parseHybridPrivateKey } from './pq-documents.js';
 import { freshnessLifetimeMs, verifyFreshness } from './trust-freshness.js';
 import { localEndpoint, protectedText, trustPath, trustRequest } from './trust-service-io.js';
 import { trustId, trustTime, trustVersion, type TrustSnapshot } from './trust-store.js';
+import { executionUuid } from './workload-execution-ledger.js';
 import { MAX_PUBLICATION } from './witness-log.js';
 import { checkWitnessTransition, digestHex, hash, terminalPin, verifyPublication, witnessRoots, type Publication } from './witness-v2.js';
 
@@ -33,9 +36,10 @@ const workload = z.union([
   z.object({ ...capabilityFields, protocol: z.literal('graphql'), documentDigest: digestHex }).strict(),
 ]);
 export type WorkloadBinding = Readonly<z.infer<typeof workload>>;
+const auditSigner = z.object({ subject: trustId, keyId: trustId, keyVersion: trustVersion, keyFile: trustPath }).strict();
 const settings = z.object({ roots: witnessRoots, authority: localEndpoint, witness: localEndpoint,
   floorDb: trustPath, initialPin: terminalPin, maxAgeMs: z.number().int().min(3000).max(freshnessLifetimeMs),
-  bindings: z.array(binding).max(256), workloadIdentity: z.object({ audience: trustId, bindings: z.array(workload).min(1).max(32) }).strict().optional() }).strict().superRefine((s, ctx) => {
+  auditSigner: auditSigner.optional(), workloadEvidenceStream: executionUuid.optional(), bindings: z.array(binding).max(256), workloadIdentity: z.object({ audience: trustId, bindings: z.array(workload).min(1).max(32) }).strict().optional() }).strict().superRefine((s, ctx) => {
   const workloads = s.workloadIdentity?.bindings ?? [];
   const tenantByTarget = new Map<string, string>();
   let conflictingTarget = false;
@@ -44,7 +48,7 @@ const settings = z.object({ roots: witnessRoots, authority: localEndpoint, witne
     if (tenant !== undefined && tenant !== w.tenant) conflictingTarget = true;
     tenantByTarget.set(w.target, w.tenant);
   }
-  if (conflictingTarget || (!s.bindings.length && !workloads.length) || new Set(workloads.map(w => w.id)).size !== workloads.length ||
+  if (((s.auditSigner || s.workloadEvidenceStream) && !s.workloadIdentity) || conflictingTarget || (!s.bindings.length && !workloads.length) || new Set(workloads.map(w => w.id)).size !== workloads.length ||
       s.initialPin.revision < s.roots.terminal.revision || s.authority.port === s.witness.port ||
       new Set(s.bindings.map(b => JSON.stringify([b.client, b.tenant]))).size !== s.bindings.length) {
     ctx.addIssue({ code: 'custom', message: 'Invalid replica endpoints, bootstrap revision, or duplicate bindings' });
@@ -100,6 +104,7 @@ export class RuntimeTrust {
   readonly #bindings = new Map<string, z.infer<typeof binding>>();
   readonly #clockWall = Date.now();
   readonly #clockMono = performance.now();
+  readonly #auditKey?: ReturnType<typeof parseHybridPrivateKey>;
   readonly #workloads = new Map<string, WorkloadBinding>();
   #lease?: { revision: number; end: number; keys: Map<string, Reference> };
   #loop?: NodeJS.Timeout;
@@ -109,6 +114,14 @@ export class RuntimeTrust {
   #lastRefreshFailed = false;
   constructor(file: string) {
     this.#cfg = readSettings(file);
+    if (this.#cfg.auditSigner) {
+      try {
+        this.#auditKey = parseHybridPrivateKey(JSON.parse(protectedText(this.#cfg.auditSigner.keyFile, 16_384, true)), 'native');
+        if (this.#auditKey.publicKey.mldsa.alg !== 'ml-dsa-65') throw new Error('Unexpected ML-DSA level');
+      } catch {
+        throw new Error('Invalid protected workload audit signing key');
+      }
+    }
     withFloor(this.#cfg, false, () => undefined);
     for (const w of this.#cfg.workloadIdentity?.bindings ?? []) this.#workloads.set(w.id, Object.freeze({ ...w, resource: Object.freeze(w.resource) } as WorkloadBinding));
     for (const b of this.#cfg.bindings) this.#bindings.set(JSON.stringify([b.client, b.tenant]), b);
@@ -154,7 +167,21 @@ export class RuntimeTrust {
     const k = this.#eligible('workload-identity', binding);
     return k?.publicKey.mldsa.alg === 'ml-dsa-65' ? structuredClone(k.publicKey) : undefined;
   }
-  #eligible(purpose: 'agent-identity' | 'workload-identity', binding: { tenant: string | null; subject: string; keyId: string; keyVersion: number }) {
+  signWorkloadCheckpoint(head: { stream: string; sequence: number; digest: string; previous: string | null }) {
+    const signer = this.#cfg.auditSigner, keys = this.#auditKey;
+    if (!signer || !keys) return undefined;
+    const binding = { ...signer, tenant: null };
+    const active = () => this.#eligible('audit-signer', binding);
+    const trusted = active();
+    if (!trusted || hash(trusted.publicKey) !== hash(keys.publicKey)) return undefined;
+    const checkpoint = signCheckpointV2({ format: 2, stream: head.stream, instance: head.stream, tenant: null,
+      domain: this.workloadDomain, subject: signer.subject, sequence: head.sequence, head: head.digest, previous: head.previous,
+      keyId: signer.keyId, keyVersion: signer.keyVersion, algorithm: 'ml-dsa-65', issuedAt: Date.now() }, keys.privateKey, 'native');
+    return active() === trusted ? checkpoint : undefined;
+  }
+  get workloadEvidenceStream() { return this.#cfg.workloadEvidenceStream; }
+  get workloadAuditConfigured() { return this.#cfg.auditSigner !== undefined; }
+  #eligible(purpose: 'agent-identity' | 'workload-identity' | 'audit-signer', binding: { tenant: string | null; subject: string; keyId: string; keyVersion: number }) {
     const now = Date.now();
     const l = this.#fresh(now, performance.now());
     const key = l?.keys.get(JSON.stringify([purpose, binding.tenant, binding.subject, binding.keyId, binding.keyVersion]));
@@ -206,7 +233,7 @@ export class RuntimeTrust {
     }
     const keys = new Map<string, Reference>();
     for (const k of head.candidate.snapshot.keys) {
-      if (k.domain === cfg.roots.domain && (k.purpose === 'agent-identity' || k.purpose === 'workload-identity')) {
+      if (k.domain === cfg.roots.domain && (k.purpose === 'agent-identity' || k.purpose === 'workload-identity' || k.purpose === 'audit-signer')) {
         keys.set(JSON.stringify([k.purpose, k.tenant, k.subject, k.keyId, k.keyVersion]), k);
       }
     }

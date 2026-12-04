@@ -1,11 +1,16 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
-import { renameSync } from 'node:fs';
+import { readFileSync, renameSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
+import { loadConfig } from '../src/config/loader.js';
+import { Gateway } from '../src/gateway/index.js';
 import { loadSqlite } from '../src/monitor/audit.js';
+import { TrustStore } from '../src/security/trust-store.js';
+import { signCheckpointV2, verifyCheckpointsV2 } from '../src/security/audit-checkpoints.js';
+import { WorkloadExecutionJournal } from '../src/security/workload-execution-journal.js';
 import { hybridKeygen, hybridSign } from '../src/security/pq.js';
 import { workloadArgumentsDigest, workloadProofBytes } from '../src/security/workload-proof.js';
 import { hash, verifyPublication } from '../src/security/witness-v2.js';
@@ -13,7 +18,10 @@ import { cli, deployment, port, seal, stop } from './helpers/witness-deployment.
 
 let deployed: Awaited<ReturnType<typeof deployment>> | undefined;
 const children: ChildProcess[] = [];
+let embeddedGateway: Gateway | undefined;
 afterEach(async () => {
+  await embeddedGateway?.stop();
+  embeddedGateway = undefined;
   await Promise.all(children.splice(0).map(stop));
   await deployed?.close();
   deployed = undefined;
@@ -30,22 +38,40 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('witnessed workload Connect and GraphQL execution', () => {
-  it('authenticates with two real signatures, consumes a nonce once, and stops dispatch after witnessed revocation', async () => {
+  it.each(['CLI subprocess', 'in-process Gateway'] as const)(
+    '%s: verifies hybrid proofs, execution evidence, and witnessed revocation over real sockets', async (mode) => {
     const f = deployed = await deployment();
     const scope = { tenant: 'team', subject: 'inventory-worker', purpose: 'workload-identity' };
     const target = { ...f.target, ...scope };
-    const acfg = { ...f.acfg, operators: f.acfg.operators.map(o => o.scope ? { ...o, scope } : o),
+    const auditScope = { tenant: null, subject: 'journal-signer', purpose: 'audit-signer' };
+    const auditTarget = { ...auditScope, keyId: 'audit-key', keyVersion: 1 };
+    const auditKey = hybridKeygen('ml-dsa-65', 'native');
+    const acfg = { ...f.acfg, operators: f.acfg.operators.map(o => o.id === 'register2' ? { ...o, scope: auditScope } :
+      o.id === 'anchor' ? { ...o, role: 'lifecycle', scope: auditScope } : o.scope ? { ...o, scope } : o),
       independentWitness: { roots: f.roots, endpoint: f.endpoints.wsubmit } };
     seal(f.ac, acfg);
     cli('pq', 'authority', 'migrate', f.ac, '--commit', '--json');
     cli('pq', 'witness', 'init', f.wc, '--json');
     await f.start('witness');
     await f.start('authority');
-    const terminal = verifyPublication((await f.call('read', '/v2/current')).publication, f.roots);
-    const reg = await f.call('register', '/v1/transition', { ...f.register(terminal.receipt.payload.snapshotDigest), target });
-    const act = await f.call('lifecycle', '/v1/transition', { action: 'activate', operationId: 'act', expectedRevision: reg.revision,
+    const current = async (revision: number) => until(async () =>
+      verifyPublication((await f.call('read', '/v2/current')).publication, f.roots),
+      result => result.receipt.payload.revision === revision);
+    const transition = (role: string, operation: Record<string, unknown>) => f.call(role, '/v1/transition', operation)
+      .catch(cause => { throw new Error('Witnessed transition refused: ' + operation.operationId, { cause }); });
+    const terminal = await current(1);
+    const reg = await transition('register', { ...f.register(terminal.receipt.payload.snapshotDigest), target });
+    const act = await transition('lifecycle', { action: 'activate', operationId: 'act', expectedRevision: reg.revision,
       expectedSnapshotDigest: reg.snapshotDigest, target });
     expect(act.revision).toBe(3);
+    const auditReg = await transition('register2', { ...f.register(act.snapshotDigest), operationId: 'reg-audit',
+      expectedRevision: act.revision, target: auditTarget, publicKey: auditKey.publicKey });
+    const auditActive = await transition('anchor', { action: 'activate', operationId: 'activate-audit',
+      expectedRevision: auditReg.revision, expectedSnapshotDigest: auditReg.snapshotDigest, target: auditTarget });
+    expect(auditActive.revision).toBe(5);
+    const signedTrust = await current(5);
+    const keyFile = join(f.directory('audit-signer'), 'key.json');
+    seal(keyFile, auditKey.privateKey);
 
     const upstream = spawn(process.execPath, ['examples/connect-runtime-adapter/adapter.mjs'], {
       env: { ...process.env, PORT: '0' }, stdio: ['ignore', 'pipe', 'ignore'],
@@ -85,7 +111,8 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     const identity = { tenant: scope.tenant, subject: scope.subject, keyId: target.keyId, keyVersion: 1 };
 
     seal(file, { roots: f.roots, authority: f.endpoints.read, witness: f.endpoints.wread, floorDb: join(dir, 'floor.sqlite'),
-      initialPin: { revision: 1, receiptDigest: hash(terminal.receipt) }, maxAgeMs: 4000, bindings: [],
+      initialPin: { revision: 5, receiptDigest: hash(signedTrust.receipt) }, maxAgeMs: 4000, bindings: [],
+      auditSigner: { subject: auditScope.subject, keyId: auditTarget.keyId, keyVersion: 1, keyFile },
       workloadIdentity: { audience: 'inventory-gateway:instance-one', bindings: [
         { id: 'inventory-worker', tenant: scope.tenant, subject: scope.subject, keyId: target.keyId, keyVersion: 1,
           upstream: 'inventory', operation: 'lookup', service: dns, method: rpc, resource: { argument: 'sku', value: 'demo' }, target: upstreamOrigin + '/' + dns + '/' + rpc },
@@ -97,7 +124,7 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
         { id: 'mismatched-destination', tenant: scope.tenant, subject: scope.subject, keyId: target.keyId, keyVersion: 1,
           upstream: 'inventory', operation: 'lookup', service: dns, method: rpc, resource: { argument: 'sku', value: 'demo' }, target: upstreamOrigin + '/another-service/Lookup' },
       ] } });
-    expect(cli('pq', 'trust', 'init-runtime', file, '--json')).toMatchObject({ ok: true, revision: 1 });
+    expect(cli('pq', 'trust', 'init-runtime', file, '--json')).toMatchObject({ ok: true, revision: 5 });
     const adminKey = randomBytes(32).toString('hex');
     seal(config, { version: 13, port: gatewayPort, host: '127.0.0.1', logLevel: 'error', servers: [],
       auth: { strategy: 'api-key', apiKeys: [adminKey] }, runtimeTrust: { settingsFile: file, workloadEvidenceFile: evidenceFile },
@@ -106,12 +133,17 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
         { id: 'stock', kind: 'graphql', url: graphqlTarget, destinationPolicy: 'loopback-only', timeoutMs: 9500,
           operations: [{ name: 'read', document }] },
       ] } });
-    const g = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config], {
-      stdio: ['ignore', 'ignore', 'pipe'],
-    });
-    children.push(g);
     let diagnostics = '';
-    g.stderr!.on('data', chunk => diagnostics += chunk.toString());
+    if (mode === 'CLI subprocess') {
+      const g = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      children.push(g);
+      g.stderr!.on('data', chunk => diagnostics += chunk.toString());
+    } else {
+      embeddedGateway = new Gateway(await loadConfig(config));
+      await embeddedGateway.start();
+    }
     const route = '/api/v1/workload/api-upstreams';
     const headers = { 'content-type': 'application/json' };
     const post = (path: string, value: unknown, extra: Record<string, string> = {}) => fetch(base + path, {
@@ -166,7 +198,10 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     expect((await dispatch({ ...stock, signature: connect.signature })).status).toBe(403);
     expect((await dispatch({ ...stock, arguments: { resource: { ...structured.resource, item: { sku: 1 } } } })).status).toBe(403);
     expect((await issueCapability('stock-graphql', { ...structured, extra: true })).status).toBe(403);
-    expect(await (await dispatch(stock)).json()).toEqual({ success: true, result: { stock: { sku: 'demo', available: true } } });
+    const stockResponse = await dispatch(stock);
+    const stockId = stockResponse.headers.get('Sigilrail-Execution-Id')!;
+    expect(stockId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(await stockResponse.json()).toEqual({ success: true, result: { stock: { sku: 'demo', available: true } } });
     expect((await dispatch(connect)).status).toBe(200);
     await until(async () => calls, count => count === 2);
     expect(graphqlCalls).toBe(1);
@@ -187,7 +222,8 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     try {
       const response = await dispatch(unavailable);
       expect(response.status).toBe(503);
-      expect(await response.json()).toEqual({ error: 'workload-evidence-unavailable' });
+      expect(await response.json()).toMatchObject({ error: 'workload-intent-unavailable', state: 'not-dispatched',
+        externalOutcome: 'not-dispatched', retryable: false });
       expect(calls).toBe(2);
     } finally { renameSync(evidenceFile + '.displaced', evidenceFile); }
 
@@ -195,13 +231,50 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
       graphql.once('message', () => resolve());
       graphql.send(message);
     });
+    const query = async (workload: string, executionId: string) => {
+      const issued = await post(route + '/status-challenge', { workload, executionId });
+      expect(issued.status).toBe(200);
+      const claim = await issued.json() as typeof challenge;
+      const request = { nonce: claim.nonce, arguments: { executionId }, signature: hybridSign(signer, workloadProofBytes(claim), 'native') };
+      expect((await post(route + '/call', request)).status).toBe(403);
+      return post(route + '/status', request);
+    };
+    expect(await (await query('stock-graphql', stockId)).json()).toMatchObject({ executionId: stockId,
+      state: 'upstream-response-observed', evidence: 'recorded', retryable: false });
+    expect((await query('inventory-connect-v2', stockId)).status).toBe(404);
+
+    await sleep(1100);
+    await control('disconnect-next');
+    const interrupted = await dispatch(await signRequest('stock-graphql', structured));
+    expect(interrupted.status).toBe(502);
+    const lost = await interrupted.json();
+    expect(lost).toMatchObject({ state: 'outcome-unknown', externalOutcome: 'unknown', retryable: false,
+      executionId: interrupted.headers.get('Sigilrail-Execution-Id') });
+    expect(await (await query('stock-graphql', lost.executionId)).json()).toMatchObject({ evidence: 'recorded', state: 'outcome-unknown' });
+
+    await control('hold');
+    const pendingEvidence = dispatch(await signRequest('stock-graphql', structured));
+    await until(async () => graphqlCalls, n => n === 3);
+    renameSync(evidenceFile, evidenceFile + '.displaced');
+    let uncertainId: string;
+    try {
+      await control('release');
+      const response = await pendingEvidence;
+      expect(response.status).toBe(503);
+      const result = await response.json();
+      expect(result).toMatchObject({ error: 'workload-evidence-commit-failed', state: 'upstream-response-observed',
+        externalOutcome: 'unknown', retryable: false, executionId: response.headers.get('Sigilrail-Execution-Id') });
+      uncertainId = result.executionId;
+    } finally { renameSync(evidenceFile + '.displaced', evidenceFile); }
+    expect(await (await query('stock-graphql', uncertainId!)).json()).toMatchObject({ evidence: 'incomplete', state: 'outcome-unknown' });
+
     // Clear the earlier workload's admission window before the queue scenario.
     await sleep(1100);
     await control('hold');
     const holding = await Promise.all(Array.from({ length: 4 }, () => signRequest('stock-graphql', structured)));
     const running = holding.map(dispatch);
-    await until(async () => graphqlCalls, n => n === 5);
-    expect(evidence().filter(row => row.outcome === null)).toHaveLength(4);
+    await until(async () => graphqlCalls, n => n === 7);
+    expect(evidence().filter(row => row.outcome === null)).toHaveLength(5);
     const queued = await signRequest('inventory-connect-v2', args);
     let finished = false;
     const pending = dispatch(queued).finally(() => { finished = true; });
@@ -211,9 +284,9 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     expect(calls).toBe(2);
 
     const spare = await (await issue()).json() as typeof challenge;
-    const revoked = await f.call('revoke', '/v1/transition', { action: 'revoke', operationId: 'rev', expectedRevision: act.revision,
-      expectedSnapshotDigest: act.snapshotDigest, target });
-    expect(revoked.revision).toBe(4);
+    const revoked = await transition('revoke', { action: 'revoke', operationId: 'rev', expectedRevision: auditActive.revision,
+      expectedSnapshotDigest: auditActive.snapshotDigest, target });
+    expect(revoked.revision).toBe(6);
     // Observe the verified durable floor, not a 403 that could also be caused by admission limits.
     await until(async () => {
       const sqlite = loadSqlite()!;
@@ -229,8 +302,31 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     expect((await post('/api/v1/admin/api-upstreams/call', { tool: 'inventory.lookup', arguments: args },
       { authorization: 'Bearer ' + adminKey })).status).toBe(403);
     expect(calls).toBe(2);
-    expect(graphqlCalls).toBe(5);
+    expect(graphqlCalls).toBe(7);
+    const journal = new WorkloadExecutionJournal(evidenceFile, true);
+    const bundle = journal.exportLocal();
+    expect(bundle.verification).toMatchObject({ checkpointedThrough: 3, signature: 'not-verified', completeness: 'unknown' });
+    expect(bundle.checkpoints).toHaveLength(1);
+    const lookup = cli('pq', 'audit', 'export-workload', evidenceFile);
+    const exportedPath = join(dir, 'bundle.json'), snapshotPath = join(dir, 'public-trust.json');
+    seal(exportedPath, lookup);
+    seal(snapshotPath, signedTrust.candidate.snapshot);
+    const pin = createHash('sha256').update(readFileSync(snapshotPath)).digest('hex');
+    expect(cli('pq', 'audit', 'verify-workload', exportedPath, '--stream', bundle.stream,
+      '--trust', snapshotPath, '--trust-sha256', pin, '--domain', f.roots.domain, '--subject', auditScope.subject))
+      .toMatchObject({ ok: true, signature: 'verified', completeness: 'unknown' });
+    const wrongPurpose = signCheckpointV2({ ...bundle.checkpoints[0]!.payload, keyId: target.keyId,
+      keyVersion: target.keyVersion, subject: target.subject }, f.regKey.privateKey, 'native');
+    expect(verifyCheckpointsV2([wrongPurpose], new TrustStore(signedTrust.candidate.snapshot, 1),
+      { stream: bundle.stream, instance: bundle.stream, domain: f.roots.domain, subject: target.subject, tenant: null },
+      { backend: 'native' })).toMatchObject({ ok: false, problem: 'UnknownSigner' });
+    expect(verifyCheckpointsV2(bundle.checkpoints, new TrustStore(signedTrust.candidate.snapshot, 1),
+      { stream: bundle.stream, instance: bundle.stream, domain: f.roots.domain, subject: auditScope.subject, tenant: null },
+      { backend: 'native' })).toMatchObject({ ok: true, verifiedThrough: 3, anchoredThrough: 0 });
+    expect(verifyCheckpointsV2(bundle.checkpoints, new TrustStore(terminal.candidate.snapshot, 1),
+      { stream: bundle.stream, instance: bundle.stream, domain: f.roots.domain, subject: auditScope.subject, tenant: null },
+      { backend: 'native' })).toMatchObject({ ok: false, problem: 'UnknownSigner' });
     expect(evidence().filter(row => row.outcome === 'returned-success')).toHaveLength(7);
-    expect(evidence().filter(row => row.outcome === null)).toHaveLength(0);
+    expect(evidence().filter(row => row.outcome === null)).toHaveLength(1);
   }, 45000);
 });
