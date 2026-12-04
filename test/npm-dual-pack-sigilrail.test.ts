@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 // @ts-expect-error plain ESM script without types
-import { renameManifest, comparePackages, main, OLD_NAME, NEW_NAME } from '../scripts/npm-dual-pack.mjs';
+import { renameManifest, comparePackages, main, npmInvocation, OLD_NAME, NEW_NAME } from '../scripts/npm-dual-pack.mjs';
 
 const manifest = (name: string, extra: Record<string, unknown> = {}) =>
   JSON.stringify({ name, version: '1.2.3', bin: { 'mcp-gateway': 'dist/cli.js', sigilrail: 'dist/cli.js' }, ...extra }, null, 2) + '\n';
@@ -51,6 +51,16 @@ describe('npm dual pack', () => {
       `only in ${NEW_NAME}: dist/only-new.js`,
       'package.json field "version" differs',
     ]);
+  });
+
+  it('starts npm in a way that works on Windows too', () => {
+    const viaRun = npmInvocation(['pack'], {}, { npm_execpath: '/x/npm/bin/npm-cli.js' }, 'win32');
+    expect(viaRun).toEqual([process.execPath, ['/x/npm/bin/npm-cli.js', 'pack'], {}]);
+    const [cmd, args, opts] = npmInvocation(['publish', 'C:\\Users\\A B\\x.tgz'], {}, {}, 'win32');
+    expect(cmd).toBe('npm');
+    expect(args).toEqual(['publish', '"C:\\Users\\A B\\x.tgz"']);
+    expect(opts).toMatchObject({ shell: true });
+    expect(npmInvocation(['pack'], {}, {}, 'linux')).toEqual(['npm', ['pack'], {}]);
   });
 
   it('rejects bad arguments before doing any work', () => {

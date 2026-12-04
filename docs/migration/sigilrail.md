@@ -72,8 +72,8 @@ When the maintainer decides to publish, from a clean checkout of the release com
 
 ```bash
 npm ci && npm run build
-node scripts/npm-dual-pack.mjs                                   # pack and compare only
-node scripts/npm-dual-pack.mjs --publish --tag latest            # release gate, then old name, then new name
+npm run pack:dual                                  # pack and compare only
+npm run pack:dual -- --publish --tag latest        # release gate, then old name, then new name
 ```
 
 `--publish` runs [`scripts/release-gate.mjs`](../../scripts/release-gate.mjs) for the checked-out commit first and stops
@@ -83,14 +83,16 @@ version is already on npm. `--otp <code>` passes a two-factor code to `npm publi
 To publish an already released version under the new name without rebuilding it, take the tarball from npm:
 
 ```bash
-node scripts/npm-dual-pack.mjs --from @winstonsayno/mcp-gateway@17.1.2 --publish --tag latest --no-gate
+npm run pack:dual -- --from @winstonsayno/mcp-gateway@17.1.2 --publish --tag latest --no-gate
 ```
 
-This republishes the published files byte for byte. Versions released before the rename do not contain the
+This republishes the published files byte for byte and needs no build. Run it through `npm run` as shown, which also
+works on Windows. Versions released before the rename do not contain the
 `sigilrail` command, so `npx @winstonsayno/sigilrail` on such a version runs `mcp-gateway`.
 
 The first version published under a new name also becomes its `latest` tag on npm, whatever `--tag` says. Publishing a
-release candidate first would therefore make the release candidate the default install of `@winstonsayno/sigilrail`.
+release candidate first would therefore make the release candidate the default install of `@winstonsayno/sigilrail`, so
+the script refuses a prerelease as the first version unless `--allow-prerelease-first` is passed.
 
 So the first publish of `@winstonsayno/sigilrail` is a manual `npm publish` by the maintainer. npm only lets a package
 be connected to a GitHub Actions trusted publisher once it exists.

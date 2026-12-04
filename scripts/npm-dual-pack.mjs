@@ -22,6 +22,9 @@
  * already published version), then the old name is published first and the new name second, each skipped when that
  * version already exists. Publishing the old name first means a failure never leaves the new package ahead of it.
  *
+ * A prerelease (a version with "-") is never the first version of the new package unless --allow-prerelease-first is
+ * given, because npm makes a package's first version its `latest` whatever --tag says.
+ *
  * Exit 0 = ok, 1 = verification or publish failed, 2 = usage error.
  */
 import { execFileSync } from 'child_process';
@@ -80,7 +83,24 @@ function listFiles(dir, base = dir) {
 const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
 
 function run(cmd, args, opts = {}) {
+  if (cmd === 'npm') [cmd, args, opts] = npmInvocation(args, opts);
   return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...opts });
+}
+
+/**
+ * How to start npm. Under `npm run` npm_execpath points at npm's own CLI script, which runs with this Node on every
+ * platform. Otherwise npm is a .cmd file on Windows, which Node only starts through a shell, so arguments are quoted.
+ */
+export function npmInvocation(args, opts = {}, env = process.env, platform = process.platform) {
+  const cli = env.npm_execpath;
+  if (cli && /npm-cli\.js$/.test(cli)) return [process.execPath, [cli, ...args], opts];
+  if (platform === 'win32') return ['npm', args.map((a) => (/[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a)), { ...opts, shell: true }];
+  return ['npm', args, opts];
+}
+
+function npmInherit(args) {
+  const [cmd, a, o] = npmInvocation(args, { stdio: 'inherit' });
+  execFileSync(cmd, a, o);
 }
 
 function npmPack(args, cwd, dest) {
@@ -103,8 +123,16 @@ function published(name, version) {
   }
 }
 
+function exists(name) {
+  try {
+    return run('npm', ['view', name, 'name', '--json'], { stdio: ['ignore', 'pipe', 'ignore'] }).trim() !== '';
+  } catch {
+    return false;
+  }
+}
+
 function parseArgs(argv) {
-  const opts = { from: null, out: null, publish: false, tag: null, otp: null, gate: true, json: false };
+  const opts = { from: null, out: null, publish: false, tag: null, otp: null, gate: true, json: false, allowPrereleaseFirst: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => {
@@ -119,6 +147,7 @@ function parseArgs(argv) {
     else if (a === '--otp') opts.otp = val();
     else if (a === '--no-gate') opts.gate = false;
     else if (a === '--json') opts.json = true;
+    else if (a === '--allow-prerelease-first') opts.allowPrereleaseFirst = true;
     else throw new Error(`unknown argument ${a}`);
   }
   if (opts.publish && !opts.tag) throw new Error('--publish needs --tag (latest, next, canary or a vX-Y line tag)');
@@ -175,10 +204,15 @@ export function main(argv = process.argv.slice(2)) {
   if (problems.length) return 1;
   if (!opts.publish) return 0;
 
+  if (version.includes('-') && !opts.allowPrereleaseFirst && !exists(NEW_NAME)) {
+    console.error(`npm-dual-pack: ${NEW_NAME} has no version on npm yet, and the first version becomes its "latest". ` +
+      `Refusing to start it with the prerelease ${version}; pass --allow-prerelease-first to do it anyway.`);
+    return 1;
+  }
   if (opts.gate) {
     const sha = run('git', ['rev-parse', 'HEAD'], { cwd: root }).trim();
     try {
-      execFileSync('node', [join(root, 'scripts', 'release-gate.mjs'), sha], { stdio: 'inherit' });
+      execFileSync(process.execPath, [join(root, 'scripts', 'release-gate.mjs'), sha], { stdio: 'inherit' });
     } catch {
       console.error(`npm-dual-pack: release gate refused for ${sha}, nothing published`);
       return 1;
@@ -192,7 +226,7 @@ export function main(argv = process.argv.slice(2)) {
     const args = ['publish', tgz, '--access', 'public', '--tag', opts.tag];
     if (opts.otp) args.push('--otp', opts.otp);
     try {
-      execFileSync('npm', args, { stdio: 'inherit' });
+      npmInherit(args);
     } catch {
       console.error(`npm-dual-pack: publishing ${name}@${version} failed`);
       return 1;
