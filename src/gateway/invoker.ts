@@ -9,6 +9,7 @@
  * @module gateway/invoker
  */
 
+import type { RuntimeTrust } from '../security/runtime-trust.js';
 import { callHookPlan, closedFor, isGuardHook, type CallHook, type CallHookPlan, type FailureLookup, type HookCall } from './hooks.js';
 import { authorize, principalChain, type Principal } from '../auth/authorizer.js';
 import { actorOf, identityOf, type CallIdentity } from '../auth/identity.js';
@@ -80,6 +81,8 @@ export interface InvokeContext {
   timeoutMs?: number;
   clientId?: string;
   via: 'rest' | 'mcp';
+  /** Set only by authenticated, direct tool ingress. Never from request JSON. */
+  directTrustIngress?: true;
   signal?: AbortSignal;
   onProgress?: (u: ProgressUpdate) => void;
   /** Downstream caller (MCP session) for sampling / elicitation / roots passthrough (3.1). */
@@ -137,6 +140,7 @@ export interface InvokeResult extends ProxyResponse {
 }
 
 export interface InvokerDeps {
+  runtimeTrust?: RuntimeTrust;
   /** 5.6: running config, handed to call hooks (hooks are skipped without it). */
   config?: () => import('../utils/types.js').GatewayConfig;
   /** 4.3: cost accounting and budgets. */
@@ -309,6 +313,12 @@ export class ToolInvoker {
     const id = ctx.identity;
     if (!id || (!id.actors.length && !id.origin)) return {};
     return { actor: actorOf(id), chain: id.origin ? [...id.chain, id.origin] : id.chain };
+  }
+
+  private runtimeTrustDecision(ctx: InvokeContext) {
+    if (ctx.kind !== 'tool' || !this.deps.runtimeTrust) return undefined;
+    return this.deps.runtimeTrust.refuse(ctx.principal.id, this.tenantOf(ctx), ctx.directTrustIngress === true &&
+      ctx.principal.kind === 'client' && !ctx.principal.delegation?.length && !ctx.fromPeer && !ctx.replayOf);
   }
 
   /** Refuse a call without contacting the upstream server (still recorded). */
@@ -619,6 +629,8 @@ export class ToolInvoker {
       this.authzDenials++;
       return this.refuse(ctx, denied.code, denied.message, { ...denied.data, chain: principalChain(ctx.principal) }, span);
     }
+    const trustDenied = this.runtimeTrustDecision(ctx);
+    if (trustDenied) return this.refuse(ctx, ERR_POLICY_DENIED, 'Runtime trust refused the tool call', { decision: trustDenied }, span);
     if (ctx.principal.delegation?.length) span.setAttribute('mcp.principal.chain', principalChain(ctx.principal).map((p) => this.pid(p) ?? '-').join(' > '));
     const actor = actorOf(identity);
     if (actor) {
@@ -638,6 +650,8 @@ export class ToolInvoker {
           return this.refuse(ctx, ERR_PLUGIN_REJECTED, pre.deny, { decision: 'deny', plugin: pre.plugin }, span);
         }
         if (pre && 'respond' in pre) {
+          const reason = this.runtimeTrustDecision(ctx);
+          if (reason) return this.refuse(ctx, ERR_POLICY_DENIED, 'Runtime trust refused the tool call', { decision: reason }, span);
           span.setAttribute('mcp.plugin.respond', pre.plugin);
           return this.finish(ctx, call, { success: true, durationMs: 0, result: pre.respond }, span);
         }
@@ -725,6 +739,8 @@ export class ToolInvoker {
     }
     // 13.1.3: the final security snapshot — what the upstream may receive, compared again at the send.
     const sendCtx = pre?.ctx ?? ctx;
+    const finalTrust = this.runtimeTrustDecision(sendCtx);
+    if (finalTrust) return this.refuse(sendCtx, ERR_POLICY_DENIED, 'Runtime trust refused the tool call', { decision: finalTrust }, span);
     const generation = callGeneration.getStore()?.id;
     const snapshot = makeSnapshot({ principal: ctx.principal.id, subject: identity.subject, actors: identity.actors, serverId: sendCtx.serverId, requestedServer: ctx.serverId, tool: sendCtx.name, kind: sendCtx.kind, args: sendCtx.params, ...(generation !== undefined ? { generation } : {}) });
     if (generation !== undefined) span.setAttribute('mcp.config.generation', generation);
@@ -764,7 +780,9 @@ export class ToolInvoker {
     clock.lap('policy');
     let result: ProxyResponse;
     try {
-      const cache = ctx.kind === 'tool' ? this.deps.cache : undefined;
+      const trustAtExecution = this.runtimeTrustDecision(pre?.ctx ?? ctx);
+      if (trustAtExecution) return this.refuse(pre?.ctx ?? ctx, ERR_POLICY_DENIED, 'Runtime trust refused the tool call', { decision: trustAtExecution }, span);
+      const cache = ctx.kind === 'tool' && !this.deps.runtimeTrust ? this.deps.cache : undefined;
       if (preset) {
         result = preset;
       } else if (cache) {
@@ -922,9 +940,16 @@ export class ToolInvoker {
       return Promise.resolve(markTransportFailure({ success: false, durationMs: 0, error: { code: ERR_NOT_CONNECTED, message: `Server "${ctx.serverId}" not found`, data: { reason: 'not-committed' } } }, 'not-connected', 'not-sent'));
     }
     // 13.2.0: the session opened with the server config of the call's generation (never one of another generation).
+    const checkTrust = () => {
+      const decision = this.runtimeTrustDecision(ctx);
+      return decision ? { code: ERR_POLICY_DENIED, message: 'Runtime trust refused upstream dispatch', data: { decision } } : undefined;
+    };
+    const beforeDispatch = ctx.kind === 'tool' && this.deps.runtimeTrust ? checkTrust : undefined;
+    const failure = beforeDispatch?.();
+    if (failure) return Promise.resolve({ success: false, durationMs: 0, error: failure });
     const configKey = this.deps.serverKey?.(target);
     return ctx.kind === 'tool'
-      ? this.deps.proxy.callTool(target, ctx.name, ctx.params, ctx.timeoutMs, { signal: ctx.signal, onProgress: ctx.onProgress, caller: ctx.caller, meta: ctx.meta, configKey })
+      ? this.deps.proxy.callTool(target, ctx.name, ctx.params, ctx.timeoutMs, { signal: ctx.signal, onProgress: ctx.onProgress, caller: ctx.caller, meta: ctx.meta, configKey, beforeDispatch })
       : this.deps.proxy.request(target, ctx.method, ctx.meta ? { ...ctx.params, _meta: { ...((ctx.params._meta as Record<string, unknown>) ?? {}), ...ctx.meta } } : ctx.params, ctx.timeoutMs, { signal: ctx.signal, caller: ctx.caller, configKey });
   }
 
@@ -954,7 +979,7 @@ export class ToolInvoker {
 
   private async callUpstream(ctx: InvokeContext, span: ReturnType<Tracer['startSpan']>, pre?: PreRoute): Promise<ProxyResponse> {
     const fed = this.deps.federation;
-    const canFailover = ctx.kind === 'tool' && !ctx.fromPeer && !!fed?.failsOver(ctx.serverId);
+    const canFailover = ctx.kind === 'tool' && !this.deps.runtimeTrust && !ctx.fromPeer && !!fed?.failsOver(ctx.serverId);
     if (!canFailover) return this.callLocal(ctx, span, pre);
     const start = Date.now();
     const timeout = ctx.timeoutMs ?? this.deps.serverConfig?.(pre?.ctx.serverId ?? ctx.serverId)?.timeout ?? DEFAULT_TIMEOUT_MS;

@@ -113,6 +113,8 @@ a dedicated 72-hour soak, fixed-hardware comparison and independent review remai
 
 Development source includes an experimental, independently operated hybrid witness. [Deployment, tests and recovery](docs/v18/security-distributed-trust-phase7.md)
 
+Phase VIII.1 adds opt-in runtime checks for directly authenticated REST and MCP tool calls. [Scope and limitations](docs/v18/security-runtime-enforcement-phase8.md)
+
 [Phase II design and limits](docs/v18/security-trust-phase2.md) · [PQ TLS configuration](docs/guides/pq-tls.md) ·
 [PQ identity](docs/guides/pq-identity.md) · [Threat model](docs/security/threat-model.md)
 

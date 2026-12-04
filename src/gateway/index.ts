@@ -2,6 +2,7 @@
  * Gateway bootstrap — wires together all subsystems
  */
 
+import type { RuntimeTrust } from '../security/runtime-trust.js';
 import { InstanceScope, runInScope } from '../kernel/instance.js';
 import { schemaNotice } from '../config/v12-deprecations.js';
 import express, { type Request } from 'express';
@@ -294,6 +295,11 @@ export class Gateway {
     if (this.started) throw new Error('Gateway already started');
     const insecure = insecureBindError(this.config);
     if (insecure) throw new Error(insecure);
+    if (this.config.runtimeTrust && this.config.auth?.strategy !== 'api-key') {
+      throw new Error('Runtime trust requires API-key authentication');
+    }
+    const runtimeTrust: RuntimeTrust | undefined = this.config.runtimeTrust
+      ? new (await import('../security/runtime-trust.js')).RuntimeTrust(this.config.runtimeTrust.settingsFile) : undefined;
     this.started = true;
     logger.setLevel(this.config.logLevel ?? 'info');
     this.stateStore = this.options.stateStore ?? createStateStore(this.config.state, this.config.configDir ?? process.cwd());
@@ -338,11 +344,18 @@ export class Gateway {
       '# HELP mcp_gateway_degraded_calls_total Calls answered while a degrade-policy feature module was failed (13.1)',
       '# TYPE mcp_gateway_degraded_calls_total counter',
       `mcp_gateway_degraded_calls_total ${this.invoker?.degradedCalls ?? 0}`,
+      ...(runtimeTrust ? [
+        `mcp_gateway_runtime_trust_fresh ${Number(runtimeTrust.status().fresh)}`,
+        `mcp_gateway_runtime_trust_revision ${runtimeTrust.status().revision}`,
+      ] : []),
     ]);
     // 14.8.0: the incident timeline listens from the start (restarts, config applies, revocations, circuits, regions)
     this.opsTimeline = new OpsTimeline(() => opsSettings(this.config).timelineBuffer);
     this.featureStops.push(() => this.opsTimeline?.stop());
+    if (runtimeTrust) this.featureStops.push(() => runtimeTrust.stop());
+    if (runtimeTrust) runtimeTrust.start();
     this.invoker = new ToolInvoker({
+      runtimeTrust,
       proxy: this.proxy,
       metrics: this.metrics,
       onTrace: (t) => {
@@ -1162,6 +1175,8 @@ export class Gateway {
       const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
       const pq = pqTlsSettings(next);
       const configDir = next.configDir ?? this.config.configDir;
+      // A reload cannot silently install, remove or change the replica's independently provisioned trust.
+      if (!same(this.config.runtimeTrust, next.runtimeTrust)) throw new Error('Runtime trust changes require restart');
       const tlsChanged = !same(pqTlsSettings(this.config), pq) || !same(this.config.mtls, next.mtls) || configDir !== this.config.configDir;
       const previousSecurity = this.upstreamSecurity;
       const nextSecurity = tlsChanged

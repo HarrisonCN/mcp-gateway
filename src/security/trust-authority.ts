@@ -6,7 +6,7 @@ import { createServer as createHttpsServer } from 'node:https';
 import { isAbsolute } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
-import { applyDurableTrust, durableTrustDigest, enableIndependentWitness, readDurableTrustHead, recordedOperation } from './durable-trust.js';
+import { applyDurableTrust, durableTrustDigest, enableIndependentWitness, localPublication, readDurableTrustHead, recordedOperation } from './durable-trust.js';
 import { authorityPublisher, independentWitness } from './authority-publication.js';
 import { hash, verifyPublication } from './witness-v2.js';
 import { canonical } from './pq-documents.js';
@@ -232,6 +232,17 @@ export async function startLocalAuthority(path: string) {
       const n = (calls.get(bucket) ?? 0) + 1;
       calls.set(bucket, n);
       if (n > (bucket === 'read' ? 8 : 4)) throw new Refusal(429, 'Busy');
+      // Replica reads cannot advance publication or authorize a locally staged successor.
+      if (rootHash && req.method === 'GET' && req.url === '/v2/published' && operator.role === 'read') {
+        const current = readDurableTrustHead(s.cfg.db, s.witness, rootHash);
+        const evidence = localPublication(s.cfg.db, rootHash, current.snapshot.revision);
+        if (!evidence || typeof evidence !== 'object' || !('proof' in evidence) || !('receipt' in evidence)) {
+          throw new Refusal(503, 'ApprovalPending');
+        }
+        const published = verifyPublication({ candidate: { snapshot: current.snapshot, authorityReceipt: current.receipt, proof: evidence.proof },
+          receipt: evidence.receipt }, s.cfg.independentWitness!.roots);
+        return trustResponse(res, 200, { revision: published.candidate.snapshot.revision, receiptDigest: hash(published.receipt) });
+      }
       if (publish && (req.url === '/v2/current' || req.url === '/readyz') && req.method === 'GET' && operator.role === 'read') {
         const publication = await publish();
         return trustResponse(res, 200, req.url === '/readyz' ? { ok: true, revision: publication.receipt.payload.revision } : { publication });

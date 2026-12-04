@@ -44,6 +44,6 @@ export function v15ConfigErrors(raw: unknown, schema: 12 | 13 = 12): string[] {
   if (!isObj(raw) || raw.version !== 12) return [];
   const known = v12TopLevelKeys();
   return Object.keys(raw)
-    .filter((k) => !known.has(k))
+    .filter((k) => !known.has(k) && !(schema === 13 && k === 'runtimeTrust'))
     .map((k) => `${k}: \`${k}\` is not a top-level key of config schema v${schema} (15.0.0 refuses unknown keys; 14.x ignored them and 14.9 reported \`v15.config.unknown-key.${k}\`) — remove it or fix the typo; GitOps fragments with \`include:\` are rendered with \`mcp-gateway gitops render\`, not loaded directly`);
 }

@@ -1,3 +1,4 @@
+import { attestFreshness, freshnessNonce } from './trust-freshness.js';
 import { createServer } from 'node:https';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
@@ -25,18 +26,26 @@ export function initializeWitness(path: string) {
 export async function startWitness(path: string) {
   const { c, key } = setup(path);
   witnessTransaction(c);
-  let start = performance.now(), reads = 0, writes = 0;
+  let start = performance.now(), reads = 0, writes = 0, observations = 0;
   const server = createServer({ ...serverLimits, ...tlsOptions(c.tls) }, async (req, res) => {
     try {
       if (req.method === 'GET' && req.url === '/healthz') return trustResponse(res, 200, { ok: true });
       const write = req.method === 'POST' && req.url === '/v2/approve';
+      const fresh = req.method === 'POST' && req.url === '/v2/freshness';
       const history = req.method === 'GET' && /^\/v2\/history\/[1-9][0-9]{0,2}$/.test(req.url ?? '');
-      if (!write && !history && !(req.method === 'GET' && req.url === '/v2/head')) throw new TrustHttpError(404, 'NotFound');
+      if (!write && !fresh && !history && !(req.method === 'GET' && req.url === '/v2/head')) throw new TrustHttpError(404, 'NotFound');
       if (!bearerMatches(req.headers.authorization, write ? c.submitTokenSha256 : c.readTokenSha256) &&
           !(!write && bearerMatches(req.headers.authorization, c.submitTokenSha256))) throw new TrustHttpError(401, 'Unauthorized');
       const now = performance.now();
-      if (now - start >= 1000) { start = now; reads = 0; writes = 0; }
-      if (write ? ++writes > 4 : ++reads > 12) throw new TrustHttpError(429, 'Busy');
+      if (now - start >= 1000) { start = now; reads = 0; writes = 0; observations = 0; }
+      if (write ? ++writes > 4 : fresh ? ++observations > 4 : ++reads > 12) throw new TrustHttpError(429, 'Busy');
+      if (fresh) {
+        const challenge = z.object({ nonce: freshnessNonce }).strict().safeParse(await boundedBody(req, 256));
+        if (!challenge.success) throw new TrustHttpError(400, 'InvalidChallenge');
+        const publication = witnessTransaction(c);
+        if (!publication) throw new TrustHttpError(503, 'NoPublishedTrust');
+        return trustResponse(res, 200, { publication, freshness: attestFreshness(publication, challenge.data.nonce, c.roots, key) });
+      }
       const result = write ? witnessTransaction(c, { input: await boundedBody(req, MAX_PUBLICATION), key }) :
         witnessTransaction(c, undefined, history ? Number(req.url!.slice('/v2/history/'.length)) : undefined);
       trustResponse(res, 200, { publication: result ?? null });

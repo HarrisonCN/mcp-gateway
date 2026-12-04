@@ -946,6 +946,14 @@ durableTrustOptions(pqTrustCmd.command('apply <snapshot>').description('Import a
 durableTrustOptions(pqTrustCmd.command('verify').description('Verify the local store against the independently pinned current receipt'))
   .action((opts: DurableTrustCliOptions) => durableTrustCli(opts));
 
+pqTrustCmd.command('init-runtime <settings>').description('Provision a private Gateway replica trust floor')
+  .option('--json', 'Print machine-readable result').action(async (file: string) => {
+    try {
+      const { initializeRuntimeTrust } = await import('./security/runtime-trust.js');
+      console.log(JSON.stringify(initializeRuntimeTrust(file)));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'ReplicaBootstrapRejected' })); process.exitCode = 1; }
+  });
+
 const trustCommand = (cmd: Command) => cmd.option('--json', 'Print machine-readable startup information');
 const pqAuthority = pqCmd.command('authority').description('Operate a local single-writer trust authority');
 for (const [command, subcommand] of [
