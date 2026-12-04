@@ -1,12 +1,12 @@
 import { createServer } from 'node:http';
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 // @ts-expect-error plain ESM script without types
-import { inspectArchive, normalizedFiles, releaseChannel, packageEntry, releaseManifest, verifyRegistryVersion, inspectRegistryPair } from '../scripts/npm-release-integrity.mjs';
+import { inspectArchive, normalizedFiles, releaseChannel, packageEntry, releaseManifest, verifyRegistryVersion, inspectRegistryPair, readReleaseFile } from '../scripts/npm-release-integrity.mjs';
 // @ts-expect-error plain ESM script without types
 import { verifyBundle } from '../scripts/npm-verify-release.mjs';
 let dir: string;
@@ -97,6 +97,9 @@ it('binds two real tarballs to an approved SHA, tree, channel and independent pr
   const opts = { dir,commit,expectedTree:tree,lock,tag, checkAttestation(file:string, sha:string) { expect(sha).toBe(commit); checked.push(file); } };
   await expect(verifyBundle(opts)).resolves.toHaveLength(2);
   expect(checked).toHaveLength(3);
+  expect(checked.every(path => !path.startsWith(dir) && !existsSync(path))).toBe(true);
+  expect(() => readReleaseFile(join(dir, 'release-manifest.json'), 1)).toThrow('Invalid release file size');
+  expect(() => readReleaseFile(dir, 65536)).toThrow('Invalid release file size');
   await expect(verifyBundle({...opts,commit:'c'.repeat(40)})).rejects.toThrow(/approved source/);
   await expect(verifyBundle({...opts,checkAttestation(){ throw new Error('Not attested'); }})).rejects.toThrow('Not attested');
   await expect(verifyBundle({...opts,lock:Buffer.from('different lock')})).rejects.toThrow(/manifest digest/);

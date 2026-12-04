@@ -1,6 +1,6 @@
 /** Build and registry verification helpers; this module never writes to the registry. */
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { Parser } from 'tar';
 import semver from 'semver';
@@ -25,11 +25,28 @@ export function releaseChannel(version, tag) {
   return tag;
 }
 
-export function readArchiveFile(file) {
-  const st = lstatSync(file);
-  if (!st.isFile() || st.size < 1 || st.size > MAX_COMPRESSED) throw new Error('Invalid compressed artifact size or type');
-  return readFileSync(file);
+/** Bound a read using the same open handle for validation and all bytes. */
+export function readReleaseFile(file, limit) {
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size < 1 || st.size > limit) throw new Error('Invalid release file size or type');
+    const buffer = Buffer.alloc(st.size + 1);
+    let at = 0;
+    while (at < buffer.length) {
+      const n = readSync(fd, buffer, at, buffer.length - at, null);
+      if (n === 0) break;
+      at += n;
+    }
+    const after = fstatSync(fd);
+    if (at !== st.size || after.size !== st.size || after.mtimeMs !== st.mtimeMs || after.ctimeMs !== st.ctimeMs) {
+      throw new Error('Release file changed while being read');
+    }
+    return buffer.subarray(0, at);
+  } finally { closeSync(fd); }
 }
+
+export const readArchiveFile = file => readReleaseFile(file, MAX_COMPRESSED);
 
 export function packageEntry(path, type, mode, size) {
   const fields = path.split('/');

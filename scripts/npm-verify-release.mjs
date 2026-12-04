@@ -1,35 +1,44 @@
 #!/usr/bin/env node
 /** Read-only verification of the exact approved CI bundle and its optional registry state. */
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inspectArchive, readArchiveFile, releaseManifest, releaseChannel, inspectRegistryPair } from './npm-release-integrity.mjs';
+import { inspectArchive, readArchiveFile, readReleaseFile, releaseManifest, releaseChannel, inspectRegistryPair } from './npm-release-integrity.mjs';
 
 const REPO = 'HarrisonCN/sigilrail';
 const WORKFLOW = REPO + '/.github/workflows/release-bundle.yml';
 export async function verifyBundle({ dir, commit, tag, checkAttestation, lock, expectedTree }) {
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Expected exact approved source SHA');
-  const manifestPath = join(dir, 'release-manifest.json');
-  const st = lstatSync(manifestPath);
-  if (!st.isFile() || st.size > 64 * 1024) throw new Error('Invalid release manifest file');
-  const declared = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  if (declared.format !== 1 || declared.repository !== REPO || declared.commit !== commit ||
-      declared.tree !== expectedTree || declared.channel !== tag) throw new Error('Manifest differs from approved source or channel');
-  releaseChannel(declared.version, tag);
-  await checkAttestation(manifestPath, commit);
-  const items = [];
-  for (const name of ['mcp-gateway', 'sigilrail']) {
-    const filename = `winstonsayno-${name}-${declared.version}.tgz`;
-    const path = join(dir, filename);
-    const archive = await inspectArchive(readArchiveFile(path));
-    if (archive.pkg.name !== `@winstonsayno/${name}` || archive.pkg.version !== declared.version) throw new Error('Archive package identity mismatch');
-    await checkAttestation(path, commit);
-    items.push({ archive, filename });
-  }
-  const actual = releaseManifest({ repository: REPO, commit, tree: expectedTree, lock, tag, build: declared.build, packages: items });
-  if (JSON.stringify(actual) !== JSON.stringify(declared)) throw new Error('Release manifest digest or archive inventory mismatch');
-  return items;
+  const scratch = mkdtempSync(join(tmpdir(), 'sigilrail-attest-'));
+  try {
+    // The verifier and parser must consume the exact same bytes, even if the caller's directory changes.
+    const attest = async (basename, bytes) => {
+      const snapshot = join(scratch, basename);
+      writeFileSync(snapshot, bytes, { flag: 'wx', mode: 0o400 });
+      await checkAttestation(snapshot, commit);
+    };
+    const bytes = readReleaseFile(join(dir, 'release-manifest.json'), 64 * 1024);
+    const declared = JSON.parse(bytes.toString('utf8'));
+    if (declared.format !== 1 || declared.repository !== REPO || declared.commit !== commit ||
+        declared.tree !== expectedTree || declared.channel !== tag) throw new Error('Manifest differs from approved source or channel');
+    releaseChannel(declared.version, tag);
+    await attest('release-manifest.json', bytes);
+    const items = [];
+    for (const name of ['mcp-gateway', 'sigilrail']) {
+      const filename = `winstonsayno-${name}-${declared.version}.tgz`;
+      const path = join(dir, filename);
+      const packageBytes = readArchiveFile(path);
+      const archive = await inspectArchive(packageBytes);
+      if (archive.pkg.name !== `@winstonsayno/${name}` || archive.pkg.version !== declared.version) throw new Error('Archive package identity mismatch');
+      await attest(filename, packageBytes);
+      items.push({ archive, filename });
+    }
+    const actual = releaseManifest({ repository: REPO, commit, tree: expectedTree, lock, tag, build: declared.build, packages: items });
+    if (JSON.stringify(actual) !== JSON.stringify(declared)) throw new Error('Release manifest digest or archive inventory mismatch');
+    return items;
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
 async function main() {
