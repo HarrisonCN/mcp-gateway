@@ -1069,6 +1069,32 @@ trustCommand(executionWitnessCmd.command('submit <writer-config> <checkpoint>'))
     } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionWitnessRejected' })); process.exitCode = 1; }
   });
 
+const executionAdmissionCmd = pqCmd.command('execution-admission').description('Operate a separate workload dispatch admission witness');
+for (const [command, subcommand] of [
+  ['init', trustCommand(executionAdmissionCmd.command('init <config>'))],
+  ['start', trustCommand(executionAdmissionCmd.command('start <config>'))],
+] as const) {
+  subcommand.action(async (file: string) => {
+    try {
+      const admission = await import('./security/execution-admission-service.js');
+      if (command === 'init') { admission.initExecutionAdmissionService(file); console.log(JSON.stringify({ ok: true })); }
+      else {
+        const addr = (await admission.startExecutionAdmissionService(file)).address();
+        if (!addr || typeof addr === 'string') throw new Error('Invalid admission listener');
+        console.log(JSON.stringify({ ok: true, host: addr.address, port: addr.port }));
+      }
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionAdmissionUnavailable' })); process.exitCode = 1; }
+  });
+}
+
+trustCommand(executionAdmissionCmd.command('inspect <database> <reader-profile> <scopes-file>'))
+  .action(async (db: string, reader: string, scopes: string) => {
+    try {
+      const { inspectExecutionAdmissionFiles } = await import('./security/execution-admission-service.js');
+      console.log(JSON.stringify({ ok: true, ...inspectExecutionAdmissionFiles(db, reader, scopes) }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionAdmissionUnavailable' })); process.exitCode = 1; }
+  });
+
 const auditCmd = pqCmd.command('audit').description('Offline post-quantum audit operations');
 auditCmd.command('verify <checkpoints>')
   .description('Verify v2 checkpoints against independently pinned public trust and optional anchors')

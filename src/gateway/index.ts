@@ -314,6 +314,7 @@ export class Gateway {
     const workloadEvidence = evidenceFile
       ? new (await import('../security/workload-execution-journal.js')).WorkloadExecutionJournal(evidenceFile, false, runtimeTrust?.workloadEvidenceStream) : undefined;
     const continuity = runtimeTrust?.workloadAuditContinuity();
+    let workloadAdmissionClient: ReturnType<typeof import('../security/execution-admission-service.js').bindExecutionAdmissionClients> | undefined;
     let acceptingAudit = true;
     let auditTick: NodeJS.Timeout | undefined;
     let auditController: import('../security/workload-audit-controller.js').WorkloadAuditController | undefined;
@@ -327,6 +328,21 @@ export class Gateway {
         const { protectedText } = await import('../security/trust-service-io.js');
         const floor = continuity.retainedReceiptFile ? JSON.parse(protectedText(continuity.retainedReceiptFile, 8192, false)) : undefined;
         const startupHead = await checkExecutionWitnessCoverage(continuity.readerFile, workloadEvidence.exportLocal().checkpoints, floor);
+        const admission = runtimeTrust?.workloadIndependentAdmission();
+        if (admission && runtimeTrust) {
+          const { bindExecutionAdmissionClients, executionAdmissionClientRoots } = await import('../security/execution-admission-service.js');
+          const { ed25519PublicKey } = await import('../security/pq.js');
+          const writer = executionAdmissionClientRoots(admission.writerFile), reader = executionAdmissionClientRoots(admission.readerFile);
+          const auditReader = JSON.parse(protectedText(continuity.readerFile, 16384, true));
+          const key = reader.roots.publicKey;
+          runtimeTrust.assertIndependentAdmissionKey(key);
+          if (JSON.stringify(writer.roots) !== JSON.stringify(reader.roots) || key.mldsa.pub === auditReader.publicKey.mldsa.pub ||
+              ed25519PublicKey(key.ed25519).equals(ed25519PublicKey(auditReader.publicKey.ed25519)) ||
+              reader.roots.stream !== workloadEvidence.stream || writer.endpoint.port !== reader.endpoint.port ||
+              writer.endpoint.caFile !== reader.endpoint.caFile || writer.endpoint.tokenFile === reader.endpoint.tokenFile ||
+              reader.endpoint.port === auditReader.endpoint.port) throw new Error('Independent admission client and audit pins conflict');
+          workloadAdmissionClient = bindExecutionAdmissionClients(writer, reader);
+        }
         if (continuity.continuous) {
           if (startupHead.payload.format !== 2) throw new Error('Continuous audit requires a live-signer witness receipt');
           const { WorkloadAuditController } = await import('../security/workload-audit-controller.js');
@@ -365,6 +381,33 @@ export class Gateway {
         maxUnanchoredEvents: auditConfig.maxUnanchoredEvents, maxUnanchoredAgeMs: auditConfig.maxUnanchoredAgeMs,
         maxUnsignedEvents: auditConfig.maxUnsignedEvents, maxUnsignedAgeMs: auditConfig.maxUnsignedAgeMs } : undefined;
     } } : undefined;
+    let signingState: 'unobserved' | 'recorded' | 'capacity-exhausted' | 'signer-ineligible' | 'error' = 'unobserved';
+    const noteWorkloadSigning = (state: typeof signingState | 'not-due') => {
+      if (state !== 'not-due') signingState = state;
+    };
+    let workloadAdmissionStatus: () => 'unobserved' | 'available' | 'unavailable' = () => 'unobserved';
+    const workloadAssurance = () => {
+      const currentTrust = runtimeTrust?.status().fresh ?? false;
+      const witness = auditController?.diagnostics();
+      const admission = runtimeTrust?.workloadIndependentAdmission() ? workloadAdmissionStatus() : 'disabled';
+      let localEvidence, storageHeadroom: boolean | null = null;
+      try {
+        localEvidence = workloadEvidence?.auditState();
+        if (admission !== 'disabled' && workloadEvidence) {
+          storageHeadroom = false;
+          workloadEvidence.checkAdmissionCapacity();
+          storageHeadroom = true;
+        }
+      } catch { /* Reports unavailable, never healthy by default. */ }
+      return { mode: auditController ? 'continuous-witness' : continuity ? 'startup-witness' : workloadEvidence ? 'local' : 'disabled',
+        recordingAvailable: Boolean(localEvidence), trustFresh: currentTrust, signing: signingState,
+        witnessFresh: witness?.fresh ?? false, witnessFailure: witness?.lastFailure ?? null, admissionLastObserved: admission, storageHeadroom,
+        mayEvaluateProtectedDispatch: currentTrust && Boolean(localEvidence) && (!auditController || Boolean(witness?.fresh)) &&
+          (admission === 'disabled' || (admission === 'available' && storageHeadroom === true)),
+        recordedSequence: localEvidence?.sequence ?? 0, signedSequence: localEvidence?.checkpointedThrough ?? 0,
+        anchoredSequence: localEvidence?.receipt?.payload.sequence ?? 0,
+      };
+    };
     this.started = true;
     logger.setLevel(this.config.logLevel ?? 'info');
     this.stateStore = this.options.stateStore ?? createStateStore(this.config.state, this.config.configDir ?? process.cwd());
@@ -435,8 +478,8 @@ export class Gateway {
     if (auditController && auditConfig && workloadEvidence && runtimeTrust) {
       const flush = () => {
         try {
-          workloadEvidence.checkpoint(head => runtimeTrust.signWorkloadCheckpoint(head), auditConfig.signAfterMs);
-        } catch { /* Missing checkpoints cannot increase the signed or anchored coverage used by strict admission. */ }
+          noteWorkloadSigning(workloadEvidence.checkpoint(head => runtimeTrust.signWorkloadCheckpoint(head), auditConfig.signAfterMs));
+        } catch { noteWorkloadSigning('error'); }
       };
       auditTick = setInterval(flush, Math.min(1000, auditConfig.signAfterMs));
       auditTick.unref();
@@ -727,7 +770,8 @@ export class Gateway {
         isOperator: (req) => this.router!.isOperator(req),
         context: {
           instanceScope: this.instanceScope,
-          workloadTrust: runtimeTrust, workloadEvidence, workloadAudit,
+          workloadTrust: runtimeTrust, workloadEvidence, workloadAudit, workloadAssurance, noteWorkloadSigning, workloadAdmissionClient,
+          setWorkloadAdmissionStatus: read => { workloadAdmissionStatus = read; },
           config: () => this.config,
           upstreamTls: () => ({ manager: this.mtls, config: this.gens.current.config }),
           upstreamServers: () => this.registry.getAllServers(),

@@ -42,6 +42,8 @@ export class WorkloadAuditController {
   #active = false;
   #epoch = 0;
   #failures = 0;
+  #phase: 'history' | 'publication' | 'installation' = 'history';
+  #lastFailure?: 'history' | 'publication' | 'installation';
   #timer?: NodeJS.Timeout;
   #flight?: Promise<boolean>;
   #lease?: WorkloadAuditLease;
@@ -60,6 +62,10 @@ export class WorkloadAuditController {
   lease(): WorkloadAuditLease | undefined {
     const current = this.#lease;
     return this.#active && current && performance.now() < current.expiresAtMonotonicMs ? current : undefined;
+  }
+
+  diagnostics() {
+    return { fresh: Boolean(this.lease()), lastFailure: this.#lastFailure ?? null };
   }
 
   start(): Promise<boolean> {
@@ -88,7 +94,10 @@ export class WorkloadAuditController {
     const epoch = this.#epoch;
     let renewed = false;
     const flight = this.#renew(epoch).then(result => (renewed = result)).catch(() => {
-      if (this.#isActive(epoch)) this.#lease = undefined;
+      if (this.#isActive(epoch)) {
+        this.#lease = undefined;
+        this.#lastFailure = this.#phase;
+      }
       return false;
     }).finally(() => {
       this.#flight = undefined;
@@ -105,6 +114,7 @@ export class WorkloadAuditController {
   #isActive(epoch: number) { return this.#active && epoch === this.#epoch; }
 
   async #renew(epoch: number): Promise<boolean> {
+    this.#phase = 'history';
     const { stream, receipt: retained, pendingCheckpoint: pending } = this.journal.auditState();
     const before = retained ? hash(retained) : null;
     if ((retained && retained.payload.scope.stream !== stream) || (pending &&
@@ -124,8 +134,10 @@ export class WorkloadAuditController {
       if (!pending || observed.payload.previousReceiptDigest !== before || !matchesCheckpoint(observed, pending)) {
         throw new Error('Independent witness cannot be reconciled with the original pending checkpoint');
       }
+      this.#phase = 'installation';
       this.journal.installWitnessReceipt(observed);
     } else if (pending) {
+      this.#phase = 'publication';
       const proposed = await this.transport.submit(pending);
       if (!this.#isActive(epoch)) return false;
       if (proposed.payload.scope.stream !== stream || proposed.payload.previousReceiptDigest !== before ||
@@ -134,6 +146,7 @@ export class WorkloadAuditController {
       observed = await this.transport.read(retained);
       if (!this.#isActive(epoch)) return false;
       if (hash(observed) !== hash(proposed)) throw new Error('Witness reader has not confirmed the writer receipt');
+      this.#phase = 'installation';
       this.journal.installWitnessReceipt(observed);
     }
 
@@ -143,6 +156,7 @@ export class WorkloadAuditController {
     if (!committed || hash(committed) !== receiptDigest || performance.now() >= expiresAtMonotonicMs) {
       throw new Error('Execution witness lease has no fresh durable local receipt');
     }
+    this.#lastFailure = undefined;
     this.#lease = Object.freeze({ sequence: observed.payload.sequence,
       checkpointDigest: observed.payload.checkpointDigest, receiptDigest, expiresAtMonotonicMs });
     return true;

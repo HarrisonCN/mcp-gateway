@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -117,7 +117,7 @@ describe.skipIf(process.platform === 'win32')('local workload execution evidence
       const historical = initial.begin(owner);
       const sqlite = loadSqlite()!;
       const db = new sqlite.DatabaseSync(path);
-      try { db.exec('DROP TABLE workload_admission; DROP TABLE workload_audit_anchor'); } finally { db.close(); }
+      try { db.exec('DROP TABLE workload_admission; DROP TABLE workload_audit_anchor; DROP TABLE workload_admission_floor'); } finally { db.close(); }
       expect(new WorkloadExecutionJournal(path, true).exportLocal().entries[0]?.payload.format).toBe(1);
       const first = new WorkloadExecutionJournal(path, false, stream);
       expect(first.lookup(historical.executionId, owner)).toMatchObject({ dispatch: 'no-boundary-recorded', evidence: 'incomplete' });
@@ -178,6 +178,26 @@ describe.skipIf(process.platform === 'win32')('local workload execution evidence
       expect(() => restarted.recheckAuditTail({ ...budget, maxUnanchoredEvents: 1 })).toThrow('tail budget exhausted');
       expect(() => restarted.recheckAuditTail(budget)).not.toThrow();
       expect(restarted.lookup(pending.executionId, intent)).toMatchObject({ evidence: 'incomplete', retryable: false });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('only advances the retained independent admission floor from the exact previous observation', () => {
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), 'admission-floor-'));
+    try {
+      const file = join(dir, 'ledger.sqlite');
+      const first = new WorkloadExecutionJournal(file);
+      const one = { sequence: 1, digest: 'a'.repeat(64) }, two = { sequence: 2, digest: 'b'.repeat(64) };
+      expect(first.admissionFloor()).toBeUndefined();
+      expect(() => first.installAdmissionFloor({ ...one, digest: 'invalid' }, undefined)).toThrow('floor changed or regressed');
+      first.installAdmissionFloor(one, undefined);
+      const resumed = new WorkloadExecutionJournal(file, false, first.stream);
+      expect(resumed.admissionFloor()).toEqual(one);
+      expect(() => resumed.installAdmissionFloor(two, undefined)).toThrow('floor changed or regressed');
+      expect(() => resumed.installAdmissionFloor(two, { ...one, digest: two.digest })).toThrow('floor changed or regressed');
+      expect(() => resumed.installAdmissionFloor(one, one)).toThrow('floor changed or regressed');
+      resumed.installAdmissionFloor(two, one);
+      expect(first.admissionFloor()).toEqual(two);
+      expect(() => first.checkAdmissionCapacity()).not.toThrow();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

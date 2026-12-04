@@ -27,12 +27,13 @@ const payload = z.union([
   z.object({ ...common, format: z.literal(1), type: z.literal('dispatch-boundary') }).strict(),
   z.object({ ...outcomeFields, format: z.literal(1) }).strict(),
   z.object({ ...outcomeFields, format: z.literal(2), application: z.enum(['failure']) }).strict(),
+  z.object({ ...outcomeFields, format: z.literal(3), application: z.enum(['partial', 'invalid']) }).strict(),
 ]);
 export type LedgerPayload = z.infer<typeof payload>;
 export type Entry = Readonly<{ payload: LedgerPayload; hash: string }>;
 export const parseExecutionPayload = (raw: unknown): LedgerPayload => payload.parse(raw);
 const entry = z.object({ payload, hash: digest }).strict();
-export const entryHash = (value: LedgerPayload): string => createHash('sha256').update((value.format === 1 ? DOMAIN : 'sigilrail-workload-execution-entry:v2') + '\n' + canonical(value)).digest('hex');
+export const entryHash = (value: LedgerPayload): string => createHash('sha256').update((value.format === 1 ? DOMAIN : 'sigilrail-workload-execution-entry:v' + value.format) + '\n' + canonical(value)).digest('hex');
 
 export function verifyExecutionEntries(entries: readonly unknown[], stream: string, checkpoints: readonly CheckpointV2[] = []) {
   if (!executionUuid.safeParse(stream).success || entries.length > MAX_EVENTS) throw new Error('Invalid execution stream');
@@ -50,7 +51,7 @@ export function verifyExecutionEntries(entries: readonly unknown[], stream: stri
         (p.type === 'outcome' && (!before || before === 'outcome' ||
           (p.state !== 'not-dispatched' && before !== 'dispatch-boundary') ||
           (p.success && p.state !== 'upstream-response-observed') ||
-          (p.format === 2 && (p.success || p.state !== 'upstream-response-observed'))))) {
+          (p.format !== 1 && (p.success || p.state !== 'upstream-response-observed'))))) {
       throw new Error('Invalid execution event sequence');
     }
     pending.set(p.executionId, p.type);

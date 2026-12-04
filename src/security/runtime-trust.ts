@@ -47,12 +47,14 @@ const continuousAudit = z.object({
   signAfterMs: z.number().int().min(500).max(60_000),
 }).strict().refine(c => c.leaseMs > c.refreshMs && c.maxUnsignedEvents <= c.maxUnanchoredEvents &&
   c.signAfterMs < c.maxUnsignedAgeMs && c.maxUnsignedAgeMs < c.maxUnanchoredAgeMs);
+const independentAdmission = z.object({ writerFile: trustPath, readerFile: trustPath }).strict()
+  .refine(c => c.writerFile !== c.readerFile);
 const auditContinuity = z.object({ readerFile: trustPath, retainedReceiptFile: trustPath.optional(),
   continuous: continuousAudit.optional() }).strict();
 const settings = z.object({ roots: witnessRoots, authority: localEndpoint, witness: localEndpoint,
   floorDb: trustPath, initialPin: terminalPin, maxAgeMs: z.number().int().min(3000).max(freshnessLifetimeMs),
   auditWitnessOnly: z.literal(true).optional(), auditSigner: auditSigner.optional(), workloadEvidenceStream: executionUuid.optional(),
-  workloadAuditContinuity: auditContinuity.optional(), bindings: z.array(binding).max(256).default([]), workloadIdentity: z.object({ audience: trustId, bindings: z.array(workload).min(1).max(32) }).strict().optional() }).strict().superRefine((s, ctx) => {
+  workloadAuditContinuity: auditContinuity.optional(), workloadIndependentAdmission: independentAdmission.optional(), bindings: z.array(binding).max(256).default([]), workloadIdentity: z.object({ audience: trustId, bindings: z.array(workload).min(1).max(32) }).strict().optional() }).strict().superRefine((s, ctx) => {
   const workloads = s.workloadIdentity?.bindings ?? [];
   const tenantByTarget = new Map<string, string>();
   let conflictingTarget = false;
@@ -62,9 +64,9 @@ const settings = z.object({ roots: witnessRoots, authority: localEndpoint, witne
     tenantByTarget.set(w.target, w.tenant);
   }
   const invalidRole = s.auditWitnessOnly
-    ? Boolean(s.bindings.length || workloads.length || s.auditSigner || s.workloadEvidenceStream || s.workloadIdentity || s.workloadAuditContinuity)
+    ? Boolean(s.bindings.length || workloads.length || s.auditSigner || s.workloadEvidenceStream || s.workloadIdentity || s.workloadAuditContinuity || s.workloadIndependentAdmission)
     : Boolean(!s.bindings.length && !workloads.length);
-  if (invalidRole || (s.workloadAuditContinuity?.continuous && (!s.auditSigner ||
+  if (invalidRole || (s.workloadIndependentAdmission && !s.workloadAuditContinuity?.continuous) || (s.workloadAuditContinuity?.continuous && (!s.auditSigner ||
     s.workloadAuditContinuity.continuous.writerFile === s.workloadAuditContinuity.readerFile)) ||
     (s.workloadAuditContinuity && !s.workloadEvidenceStream) ||
     ((s.auditSigner || s.workloadEvidenceStream) && !s.workloadIdentity) ||
@@ -230,6 +232,18 @@ export class RuntimeTrust {
   }
   get workloadEvidenceStream() { return this.#cfg.workloadEvidenceStream; }
   workloadAuditContinuity() { return this.#cfg.workloadAuditContinuity ? { ...this.#cfg.workloadAuditContinuity } : undefined; }
+  assertIndependentAdmissionKey(key: HybridPublicKey) {
+    const roots = this.#cfg.roots, signer = this.#auditKey?.publicKey;
+    const ed = ed25519PublicKey(key.ed25519);
+    if (!this.#cfg.workloadIndependentAdmission || key.mldsa.alg !== 'ml-dsa-65' ||
+        ed.equals(ed25519PublicKey(roots.publicKey.ed25519)) || ed.equals(ed25519PublicKey(roots.authorityPublicKey)) ||
+        key.mldsa.pub === roots.publicKey.mldsa.pub ||
+        (signer && (ed.equals(ed25519PublicKey(signer.ed25519)) || key.mldsa.pub === signer.mldsa.pub))) {
+      throw new Error('Independent admission key cannot be shared with a trust or audit signer');
+    }
+  }
+
+  workloadIndependentAdmission() { return this.#cfg.workloadIndependentAdmission ? { ...this.#cfg.workloadIndependentAdmission } : undefined; }
   get workloadAuditConfigured() { return this.#cfg.auditSigner !== undefined; }
   #eligible(purpose: 'agent-identity' | 'workload-identity' | 'audit-signer', binding: { tenant: string | null; subject: string; keyId: string; keyVersion: number }) {
     const now = Date.now();
