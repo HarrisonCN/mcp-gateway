@@ -40,7 +40,7 @@ function setup(file: string) {
   const roots = { stream: c.stream, witnessId: c.witnessId, publicKey };
   const retainedFloor = c.retainedReceiptFile ? readRetainedExecutionAdmissionFloor(c.retainedReceiptFile, roots, c.v2 ? 2 : 1) : undefined;
   const store = { db: c.db, scopes: c.scopes, roots, retainedFloor };
-  const v2 = c.v2 ? { ...store, expectedMigrationDigest: c.v2.migrationDigest,
+  const v2 = c.v2 ? { ...store, expectedMigrationDigest: c.v2.migrationDigest, archivePins: c.v2.archivePins,
     migrationFloor: readRetainedExecutionAdmissionFloor(c.v2.migrationReceiptFile, roots) } : undefined;
   return { c, privateKey, store, v2 };
 }
