@@ -82,12 +82,14 @@ npm 当前发布版本为 **17.1.2**。[GitHub 稳定发行版](https://github.c
 | 版本线 | 从哪安装 | 适合什么用途 |
 |---|---|---|
 | 17.x | npm 稳定包；[部署前核对镜像标签](docs/deployment.md#images-and-tags) | 日常 MCP 路由、权限控制与运维 |
-| 18.0 RC | [GitHub 预发布和校验文件](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0-rc.2)；下方 GHCR 精确标签 | 仅用于预发环境和兼容性测试 |
+| 18.0 RC | [GitHub 预发布和校验文件](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0-rc.3)；下方 GHCR 精确标签 | 仅用于预发环境和兼容性测试 |
 | 维护版本 | [版本与支持策略](docs/versions.md) | 安全修复回补与迁移 |
 
 ```bash
-docker pull ghcr.io/harrisoncn/mcp-gateway:18.0.0-rc.2
+docker pull ghcr.io/harrisoncn/mcp-gateway:18.0.0-rc.3
 ```
+
+上面的已发布预览制品与下方开发代码分开。GitHub 预发布和容器镜像可用，不代表 npm 预发布标签已发布。
 
 17 系列由项目所有者决定发布；外部安全审查与专用硬件长稳测试尚未进行。
 参考[发布门禁](docs/release-gates.md)和 [v17 迁移指南](docs/migrating-to-v17.md)。
@@ -102,7 +104,7 @@ Docker、Helm、反向代理和安全加固见[部署指南](docs/deployment.md)
 |---|---|
 | **18.0 RC 可验证** | 对已配置的 MCP 上游使用经过对端认证的 TLS 1.3 和混合密钥协商。严格模式不接受无法证明的协商结果或经典回退；连接关闭或身份轮换后，旧连接的证据失效。 |
 | **实验性基础** | 混合 Ed25519 + ML-DSA 签名、按作用域解析策略、版本化内存公钥信任库，以及依赖独立固定公钥和可选外部锚点的离线 v2 检查点验证。它们不代表全链路已执行统一策略、分布式轮换已可用，或日志已证明完整。 |
-| **下一步** | 让策略快照参与更多运行时决策，持久化信任历史，并让多副本的轮换和吊销保持一致。再分段把可信证据扩展到入口、Redis、Federation、A2A 和外部服务。 |
+| **下一步** | 验证持续审计锚定，并让多副本的密钥轮换和吊销保持一致。再分段把可信证据扩展到入口、Redis、Federation、A2A 和外部服务。 |
 
 混合密钥协商不等同于后量子证书认证。外部代理终止 TLS 时，上游配置也不能证明客户端到网关的链路。
 项目**尚未经过独立第三方安全审计**；18.0 正式版所需的专用机 72 小时长测、同机基线对比和独立审查仍未完成。
@@ -113,7 +115,16 @@ VIII.1 为直连的 REST 和 MCP 工具调用提供实验性运行时信任校�
 
 R1.1 提取共享派发检查，并加入可独立运行的非 MCP 示例。[架构与限制](docs/architecture/runtime-execution-r1.md)
 
-实验性工作负载运行时支持配置中的本机 Connect JSON 和 GraphQL 操作，发送前重新验证见证信任状态。[范围与部署](docs/architecture/unified-runtime-r1-3.md)
+### R1.4.3 开发进展
+
+这组功能默认关闭，仅用于已配置的本机 Connect JSON 和选定的 GraphQL 操作。网关派发前会校验 Ed25519 与原生 ML-DSA-65 混合签名，以及见证方确认且未过期的工作负载密钥状态。
+
+- [按范围注册与轮换](docs/v18/workload-registration-phase13.md)：Authority 签发短时挑战，与原始注册请求绑定。测试覆盖受控重启换钥；吊销经见证后，旧密钥不能再派发。
+- [调用关联与恢复](docs/v18/workload-execution-evidence.md)：调用方丢失响应后，可用签名操作 ID 查询已知状态，不会重新派发。状态分别记录派发、传输、应用响应、持久化和检查点覆盖范围。
+- [信任历史追赶](docs/v18/security-runtime-enforcement-phase8.md)：副本可分批补齐有限的信任历史。核验最新版本并重新取得有效见证凭证前，不恢复授权。
+- [独立执行见证](docs/v18/execution-witness.md)：独立运行的见证服务可为检查点签名。启用启动校验后，若本地库缺少已见证的记录前缀或与之冲突，网关可拒绝启动。
+
+这些路径已做本地集成测试，但不代表远端业务结果得到证明、日志完整、跨副本恰好执行一次或支持热轮换。上面的发布渠道和独立审计门槛不变。
 
 [Phase II 设计与限制](docs/v18/security-trust-phase2.md) · [PQ TLS 配置](docs/guides/pq-tls.md) ·
 [PQ 身份](docs/guides/pq-identity.md) · [威胁模型](docs/security/threat-model.md)

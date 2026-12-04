@@ -42,6 +42,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See the [post-quantum security foundation](docs/v18/security-foundation.md) for migration details.
 
+## [18.0.0-rc.4]
+
+Staging candidate only. Stable npm distribution tags, package and image names, and configuration schema version are unchanged. Production assurance gates A–C remain open.
+
+### Added
+
+- Recover a signed workload operation by its client-held identifier without replaying it, and enforce durable local admission and stricter SQLite schema checking.
+- Resume bounded, witnessed trust history synchronization across reader restarts without issuing leases for intermediate state.
+- Require an optional short-lived hybrid enrollment proof and support tested operator-driven, restart-based workload key rotation.
+- Independently witness execution checkpoints and optionally require an authentic matching audit prefix at Gateway startup. Automatic anchoring, continuous witness-tail limits and completeness claims are outside this candidate.
+
 ## [18.0.0-rc.3] - 2026-12-04
 
 Pre-release for staging and compatibility validation. The stable npm channel,
