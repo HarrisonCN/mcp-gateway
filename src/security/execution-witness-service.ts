@@ -10,22 +10,27 @@ import { bearerMatches, boundedBody, listenLocal, localEndpoint, protectedText, 
 import type { CheckpointV2 } from './audit-checkpoints.js';
 import { readBoundedJson } from './trusted-input.js';
 import { digestHex, hash } from './witness-v2.js';
-import { ExecutionWitnessConflict, executionWitnessNonce, executionWitnessScope, initializeExecutionWitness,
+import { ExecutionWitnessSignerTrust } from './execution-witness-signer-trust.js';
+import { ExecutionWitnessConflict, executionWitnessFloor, executionWitnessNonce, executionWitnessScope, initializeExecutionWitness,
   inspectExecutionWitness, readExecutionWitnessHead, verifyExecutionWitnessReceipt, verifyExecutionWitnessHead, verifyWitnessedExecutionCheckpoint, witnessExecutionCheckpoint } from './execution-witness.js';
 
 const config = z.object({
   port: servicePort, tls: serviceTls, db: trustPath, signingKeyFile: trustPath,
   witnessId: trustId, signerTrustDigest: digestHex, auditSnapshotFile: trustPath, scope: executionWitnessScope,
   witnessKeyDigest: digestHex, submitTokenSha256: digestHex, readTokenSha256: digestHex,
-}).strict();
+  auditSignerRuntimeSettingsFile: trustPath.optional(), auditSignerAuthorityDigest: digestHex.optional(),
+}).strict().refine(c => Boolean(c.auditSignerRuntimeSettingsFile) === Boolean(c.auditSignerAuthorityDigest));
 
 function setup(path: string) {
   const c = config.parse(JSON.parse(protectedText(path, 16384, true)));
   const { privateKey, publicKey } = parseHybridPrivateKey(JSON.parse(protectedText(c.signingKeyFile, 16384, true)), 'native');
   const auditSnapshot = JSON.parse(protectedText(c.auditSnapshotFile, 65536, false));
   if (c.submitTokenSha256 === c.readTokenSha256 || hash(publicKey) !== c.witnessKeyDigest) throw new Error('Invalid execution witness provisioning');
-  const store = { db: c.db, auditSnapshot, roots: {
+  const signerTrust = c.auditSignerRuntimeSettingsFile ? new ExecutionWitnessSignerTrust(c.auditSignerRuntimeSettingsFile, c.scope, publicKey) : undefined;
+  if (signerTrust && signerTrust.trustRootDigest !== c.auditSignerAuthorityDigest) throw new Error('Invalid audit signer authority pin');
+  const store = { db: c.db, auditSnapshot, signerTrust, roots: {
     witnessId: c.witnessId, scope: c.scope, publicKey, signerTrustDigest: c.signerTrustDigest,
+    signerAuthorityDigest: c.auditSignerAuthorityDigest,
   } };
   return { c, privateKey, store };
 }
@@ -52,19 +57,22 @@ export async function startExecutionWitnessService(file: string) {
         const input = await boundedBody(req, 8192);
         return trustResponse(res, 200, witnessExecutionCheckpoint(store, input, privateKey));
       }
-      const parsed = z.object({ nonce: executionWitnessNonce }).strict().safeParse(await boundedBody(req, 256));
+      const parsed = z.object({ nonce: executionWitnessNonce, floor: executionWitnessFloor.optional() }).strict().safeParse(await boundedBody(req, 256));
       if (!parsed.success) throw new TrustHttpError(400, 'InvalidChallenge');
-      return trustResponse(res, 200, readExecutionWitnessHead(store, parsed.data.nonce, privateKey));
+      return trustResponse(res, 200, readExecutionWitnessHead(store, parsed.data.nonce, privateKey, parsed.data.floor));
     } catch (error) {
       if (!res.headersSent && !res.destroyed) trustResponse(res, error instanceof TrustHttpError ? error.status : error instanceof ExecutionWitnessConflict ? 409 : 503,
         { problem: error instanceof TrustHttpError ? error.code : error instanceof ExecutionWitnessConflict ? 'CheckpointRejected' : 'WitnessUnavailable' });
     }
   });
-  return listenLocal(server, c.port);
+  store.signerTrust?.start();
+  server.once('close', () => store.signerTrust?.stop());
+  try { return await listenLocal(server, c.port); }
+  catch (error) { store.signerTrust?.stop(); throw error; }
 }
 
 const readerConfig = z.object({
-  endpoint: localEndpoint, witnessId: trustId, scope: executionWitnessScope, signerTrustDigest: digestHex,
+  endpoint: localEndpoint, witnessId: trustId, scope: executionWitnessScope, signerTrustDigest: digestHex, signerAuthorityDigest: digestHex.optional(),
   publicKey: z.object({ ed25519: z.string().max(256), mldsa: z.object({
     kty: z.literal('ML-DSA'), alg: z.string().max(20), pub: z.string().max(3500),
   }).strict() }).strict(),
@@ -81,7 +89,10 @@ export async function fetchExecutionWitnessHead(file: string, previous?: unknown
   const { endpoint, roots } = clientRoots(file);
   const nonce = randomBytes(32).toString('base64url');
   const floor = previous === undefined ? undefined : verifyExecutionWitnessReceipt(previous, roots);
-  return verifyExecutionWitnessHead(await trustRequest(endpoint, '/v1/head', 16384, { nonce }), roots, nonce, floor);
+  // The maximum receipt suffix is 256 x 8192 bytes, including final head; freshness adds less than 16 KiB.
+  const input = floor ? { nonce, floor: { sequence: floor.payload.sequence, digest: hash(floor) } } : { nonce };
+  const max = floor ? 256 * 8192 + 16384 : 16384;
+  return verifyExecutionWitnessHead(await trustRequest(endpoint, '/v1/head', max, input), roots, nonce, floor);
 }
 
 export async function checkExecutionWitnessCoverage(file: string, checkpoints: readonly CheckpointV2[], previous?: unknown) {
@@ -92,9 +103,11 @@ export async function checkExecutionWitnessCoverage(file: string, checkpoints: r
   return verifyWitnessedExecutionCheckpoint(receipt, checkpoint, roots);
 }
 
-export async function submitExecutionWitnessCheckpoint(file: string, checkpointFile: string) {
+export async function submitExecutionWitnessCheckpointObject(file: string, checkpoint: CheckpointV2) {
   const { endpoint, roots } = clientRoots(file);
+  return verifyWitnessedExecutionCheckpoint(await trustRequest(endpoint, '/v1/checkpoints', 8192, checkpoint), checkpoint, roots);
+}
+export async function submitExecutionWitnessCheckpoint(file: string, checkpointFile: string) {
   // The verifier runs the actual Checkpoint V2 codec before accessing fields.
-  const checkpoint = readBoundedJson(checkpointFile, 8192) as CheckpointV2;
-  return verifyWitnessedExecutionCheckpoint(await trustRequest(endpoint, '/v1/checkpoints', 16384, checkpoint), checkpoint, roots);
+  return submitExecutionWitnessCheckpointObject(file, readBoundedJson(checkpointFile, 8192) as CheckpointV2);
 }

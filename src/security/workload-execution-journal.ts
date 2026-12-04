@@ -3,6 +3,8 @@ import { checkpointDigest, type CheckpointV2 } from './audit-checkpoints.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
+import type { ExecutionWitnessReceipt } from './execution-witness.js';
+import { hash } from './witness-v2.js';
 import { databasePath, requireRollbackJournal } from './durable-trust.js';
 import { entryHash, executionUuid, MAX_EXECUTIONS, MAX_EVENTS, verifyExecutionEntries, parseExecutionPayload, type OperationCorrelation, type Entry, type LedgerPayload, type TerminalState } from './workload-execution-ledger.js';
 
@@ -41,7 +43,14 @@ const autoIndex = (tableName: string, suffix: number) => ({
 const legacy = [table('workload_execution', TABLE)];
 const v1 = [...legacy, table('workload_stream', META), table('workload_entry', ENTRIES), table('workload_checkpoint', CHECKPOINTS),
   autoIndex('workload_entry', 1)];
-const currentDefs = [...v1, table('workload_admission', ADMISSIONS), autoIndex('workload_admission', 1), autoIndex('workload_admission', 2)];
+const v2 = [...v1, table('workload_admission', ADMISSIONS), autoIndex('workload_admission', 1), autoIndex('workload_admission', 2)];
+const ANCHOR = 'CREATE TABLE workload_audit_anchor (id INTEGER PRIMARY KEY CHECK(id=1), receipt TEXT NOT NULL CHECK(length(receipt) <= 8192)) STRICT';
+const currentDefs = [...v2, table('workload_audit_anchor', ANCHOR)];
+export type WorkloadAuditReservation = {
+  receiptSequence: number; receiptDigest: string; maxUnanchoredEvents: number; maxUnanchoredAgeMs: number; maxUnsignedEvents: number; maxUnsignedAgeMs: number;
+};
+export class WorkloadAuditAdmissionRefused extends Error {}
+
 const ordered = (rows: typeof currentDefs) => [...rows].sort((a, b) => a.name < b.name ? -1 : a.name === b.name ? 0 : 1);
 type Handle = { legacyId: number; executionId: string };
 type EventBody<T = LedgerPayload> = T extends LedgerPayload ? Omit<T, 'stream' | 'previous' | 'sequence' | 'observedAt'> : never;
@@ -62,7 +71,7 @@ export class WorkloadExecutionJournal {
   // Configuration generation numbers restart with the process; this ID limits their scope.
   private readonly instance = randomUUID();
   readonly stream: string;
-  private readonly legacyReadOnly: boolean;
+  private readonly schemaVersion: 1 | 2 | 3;
 
   constructor(path: string, existingOnly = false, expectedStream?: string) {
     const create = lstatSync(path, { throwIfNoEntry: false }) === undefined;
@@ -79,8 +88,9 @@ export class WorkloadExecutionJournal {
         db.exec(META + ';' + ENTRIES + ';' + CHECKPOINTS);
         db.prepare('INSERT INTO workload_stream VALUES (1, ?)').run(randomUUID());
       }
-      this.legacyReadOnly = existingOnly && this.matches(db, v1);
       if (!existingOnly && this.matches(db, v1)) db.exec(ADMISSIONS);
+      if (!existingOnly && this.matches(db, v2)) db.exec(ANCHOR);
+      this.schemaVersion = existingOnly && this.matches(db, v1) ? 1 : existingOnly && this.matches(db, v2) ? 2 : 3;
       this.checkSchema(db);
       this.stream = executionUuid.parse(db.prepare('SELECT stream FROM workload_stream WHERE id = 1').all()[0]?.stream);
       if (expectedStream && this.stream !== expectedStream) throw new Error('Workload evidence does not match the pinned stream');
@@ -122,7 +132,7 @@ export class WorkloadExecutionJournal {
   }
 
   private checkSchema(db: SqliteDatabase) {
-    if (!this.matches(db, this.legacyReadOnly ? v1 : currentDefs)) throw new Error('Unexpected workload evidence schema');
+    if (!this.matches(db, this.schemaVersion === 1 ? v1 : this.schemaVersion === 2 ? v2 : currentDefs)) throw new Error('Unexpected workload evidence schema');
   }
 
   private inspect<T>(fn: (db: SqliteDatabase) => T, write = false): T {
@@ -146,11 +156,14 @@ export class WorkloadExecutionJournal {
     db.prepare('INSERT INTO workload_entry VALUES (?, ?, ?, ?, ?)').run(p.sequence, p.executionId, p.type, JSON.stringify(p), entryHash(p));
   }
 
-  begin(intent: WorkloadExecutionIntent): Handle {
-    return this.inspect(db => this.insertIntent(db, intent), true);
+  begin(intent: WorkloadExecutionIntent, reservation?: WorkloadAuditReservation): Handle {
+    return this.inspect(db => {
+      if (reservation) this.reserveAuditTail(db, reservation);
+      return this.insertIntent(db, intent);
+    }, true);
   }
 
-  admit(intent: WorkloadExecutionIntent, binding: OperationCorrelation) {
+  admit(intent: WorkloadExecutionIntent, binding: OperationCorrelation, reservation?: WorkloadAuditReservation) {
     return this.inspect(db => {
       const row = db.prepare('SELECT execution_id, request_digest FROM workload_admission WHERE operation_key = ?').all(binding.key)[0];
       if (row) {
@@ -163,6 +176,7 @@ export class WorkloadExecutionJournal {
         if (!status) throw new Error('Execution admission owner mismatch');
         return { state: 'existing' as const, status };
       }
+      if (reservation) this.reserveAuditTail(db, reservation);
       return { state: 'new' as const, handle: this.insertIntent(db, intent, binding) };
     }, true);
   }
@@ -246,13 +260,96 @@ export class WorkloadExecutionJournal {
     });
   }
 
-  checkpoint(sign: (head: { stream: string; sequence: number; digest: string; previous: string | null }) => CheckpointV2 | undefined) {
+  private receipt(db: SqliteDatabase): ExecutionWitnessReceipt | undefined {
+    if (this.schemaVersion !== 3) return undefined;
+    const row = db.prepare('SELECT receipt FROM workload_audit_anchor WHERE id=1').all()[0];
+    return row ? JSON.parse(String(row.receipt)) as ExecutionWitnessReceipt : undefined;
+  }
+
+  private checkpointAfter(db: SqliteDatabase, sequence: number): CheckpointV2 | undefined {
+    const row = db.prepare('SELECT checkpoint FROM workload_checkpoint WHERE sequence > ? ORDER BY sequence LIMIT 1').all(sequence)[0];
+    return row ? JSON.parse(String(row.checkpoint)) as CheckpointV2 : undefined;
+  }
+
+  private evidenceHead(db: SqliteDatabase) {
+    return Number(db.prepare('SELECT COALESCE(MAX(sequence),0) AS sequence FROM workload_entry').all()[0]?.sequence ?? 0);
+  }
+
+  private oldestAfter(db: SqliteDatabase, sequence: number) {
+    const row = db.prepare('SELECT record FROM workload_entry WHERE sequence > ? ORDER BY sequence LIMIT 1').all(sequence)[0];
+    return row ? parseExecutionPayload(JSON.parse(String(row.record))).observedAt : undefined;
+  }
+
+  /** Paired with BEGIN IMMEDIATE and the intent insert. Unfinished projections reserve up to two events
+   * each, including after process restart. Never equate abandoned evidence with a safe replay. */
+  private reserveAuditTail(db: SqliteDatabase, budget: WorkloadAuditReservation, newIntent = true) {
+    const current = this.receipt(db);
+    if (!current || current.payload.sequence !== budget.receiptSequence || hash(current) !== budget.receiptDigest) {
+      throw new WorkloadAuditAdmissionRefused('Independent audit receipt is not installed');
+    }
+    const outstanding = Number(db.prepare('SELECT COUNT(*) AS n FROM workload_execution WHERE outcome IS NULL').all()[0]?.n ?? 0);
+    const head = this.evidenceHead(db);
+    const signed = Number(db.prepare('SELECT COALESCE(MAX(sequence),0) AS sequence FROM workload_checkpoint').all()[0]?.sequence ?? 0);
+    const now = Date.now(), future = newIntent ? 2 * outstanding + 3 : 0;
+    const tooOld = (after: number, age: number) => {
+      const oldest = this.oldestAfter(db, after);
+      return oldest !== undefined && (now - oldest >= age || oldest > now + 1000);
+    };
+    if (head < signed || signed < budget.receiptSequence ||
+        head - budget.receiptSequence + future > budget.maxUnanchoredEvents || head - signed + future > budget.maxUnsignedEvents ||
+        tooOld(budget.receiptSequence, budget.maxUnanchoredAgeMs) || tooOld(signed, budget.maxUnsignedAgeMs)) {
+      throw new WorkloadAuditAdmissionRefused('Independent audit tail budget exhausted');
+    }
+  }
+
+  recheckAuditTail(budget: WorkloadAuditReservation) {
+    this.inspect(db => this.reserveAuditTail(db, budget, false));
+  }
+
+  auditState() {
+    return this.inspect(db => {
+      const receipt = this.receipt(db);
+      const anchored = receipt?.payload.sequence ?? 0;
+      const checkpointedThrough = Number(db.prepare('SELECT COALESCE(MAX(sequence),0) AS sequence FROM workload_checkpoint').all()[0]?.sequence ?? 0);
+      return { stream: this.stream, sequence: this.evidenceHead(db), checkpointedThrough, receipt,
+        pendingCheckpoint: this.checkpointAfter(db, anchored), oldestUnsignedAt: this.oldestAfter(db, checkpointedThrough),
+        oldestUnanchoredAt: this.oldestAfter(db, anchored) };
+    });
+  }
+
+  /** Install a receipt already authenticated by the configured independent witness client. */
+  installWitnessReceipt(receipt: ExecutionWitnessReceipt) {
+    this.inspect(db => {
+      const before = this.receipt(db);
+      if (before && hash(before) === hash(receipt)) return;
+      const p = receipt.payload;
+      const next = this.checkpointAfter(db, before?.payload.sequence ?? 0);
+      if (p.scope.stream !== this.stream || p.scope.instance !== this.stream || p.scope.tenant !== null ||
+          p.previousReceiptDigest !== (before ? hash(before) : null) || !next ||
+          next.payload.sequence !== p.sequence || next.payload.head !== p.chainHead || checkpointDigest(next) !== p.checkpointDigest ||
+          (before && before.payload.observedAt > p.observedAt)) throw new Error('Independent audit receipt is not the next local checkpoint');
+      db.prepare('INSERT INTO workload_audit_anchor VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET receipt=excluded.receipt')
+        .run(JSON.stringify(receipt));
+    }, true);
+  }
+
+  checkpoint(sign: (head: { stream: string; sequence: number; digest: string; previous: string | null }) => CheckpointV2 | undefined,
+    maxUnsignedAgeMs?: number) {
     this.inspect(db => {
       const row = db.prepare('SELECT sequence, digest FROM workload_entry ORDER BY sequence DESC LIMIT 1').all()[0];
       if (!row) return;
       const previous = db.prepare('SELECT sequence, checkpoint FROM workload_checkpoint ORDER BY sequence DESC LIMIT 1').all()[0];
       const sequence = Number(row.sequence);
-      if (previous && sequence - Number(previous.sequence) < 128) return;
+      if (previous) {
+        const signed = Number(previous.sequence);
+        if (sequence <= signed) return;
+        if (sequence - signed < 128) {
+          const first = maxUnsignedAgeMs === undefined ? undefined : this.oldestAfter(db, signed);
+          if (first === undefined || Date.now() - first < (maxUnsignedAgeMs ?? Infinity)) return;
+        }
+      }
+      const count = Number(db.prepare('SELECT COUNT(*) AS n FROM workload_checkpoint').all()[0]?.n ?? 0);
+      if (count >= 256) return;
       const digest = String(row.digest);
       const checkpoint = sign({ stream: this.stream, sequence, digest,
         previous: previous ? checkpointDigest(JSON.parse(String(previous.checkpoint))) : null });
@@ -268,7 +365,7 @@ export class WorkloadExecutionJournal {
       const verification = verifyExecutionEntries(entries, this.stream, checkpoints);
       const expected = new Map(entries.flatMap(({ payload: p }) => p.type === 'intent' && p.format === 2 ?
       [[p.correlation.key, { id: p.executionId, request: p.correlation.request }] as const] : []));
-    const actual = this.legacyReadOnly ? [] : db.prepare('SELECT operation_key, execution_id, request_digest FROM workload_admission LIMIT ?').all(MAX_EXECUTIONS + 1);
+    const actual = this.schemaVersion === 1 ? [] : db.prepare('SELECT operation_key, execution_id, request_digest FROM workload_admission LIMIT ?').all(MAX_EXECUTIONS + 1);
     if (expected.size !== actual.length || actual.some(row => {
       const entry = expected.get(String(row.operation_key));
       return !entry || entry.id !== row.execution_id || entry.request !== row.request_digest;

@@ -20,6 +20,7 @@ export type { Principal };
 
 export interface FeatureContext {
   workloadTrust?: import('../security/runtime-trust.js').RuntimeTrust;
+  workloadAudit?: { reserve: () => import('../security/workload-execution-journal.js').WorkloadAuditReservation | undefined };
   workloadEvidence?: import('../security/workload-execution-journal.js').WorkloadExecutionJournal;
   config: () => GatewayConfig;
   tools: () => ToolInfo[];
