@@ -115,7 +115,11 @@ async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<
     const m = u.methods.find((x) => x.name === name);
     if (!m) return undefined;
     const endpoint = new URL(u.url);
-    endpoint.pathname = endpoint.pathname.replace(/\/+$/, '') + '/' + m.service + '/' + m.method;
+    const path = endpoint.pathname;
+    // Remove the suffix in one pass instead of searching with a backtracking expression.
+    let end = path.length;
+    while (end > 0 && path.charCodeAt(end - 1) === 47) end--;
+    endpoint.pathname = path.slice(0, end) + '/' + m.service + '/' + m.method;
     url = endpoint.href;
     body = args;
   }

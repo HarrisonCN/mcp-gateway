@@ -24,7 +24,7 @@ beforeAll(async () => {
         if (body.variables.id === 'bad') return void res.end(JSON.stringify({ errors: [{ message: 'not found' }], data: null }));
         return void res.end(JSON.stringify({ data: { product: { id: body.variables.id, title: 'Mug' } } }));
       }
-      if (req.url === '/billing.v1.Invoices/Get') {
+      if (req.url === '/billing.v1.Invoices/Get' || req.url === '/connect/billing.v1.Invoices/Get?format=json') {
         if (body.id === 'x') return void ((res.statusCode = 404), res.end(JSON.stringify({ code: 'not_found', message: 'no invoice x' })));
         return void res.end(JSON.stringify({ id: body.id, total: 42 }));
       }
@@ -80,6 +80,16 @@ describe('GraphQL / gRPC upstreams (6.1)', () => {
     expect(await callApiUpstream(cfg(), 'nodot', {})).toBeUndefined();
     const down = await callApiUpstream(cfg(), 'shop.product', { id: 'p' }, (async () => { throw new Error('ECONNREFUSED'); }) as never);
     expect(down).toMatchObject({ success: false, error: { code: 'unavailable' } });
+  });
+
+  it('preserves the base path and query when joining a registered Connect method', async () => {
+    const config = cfg();
+    config.apiUpstreams[1].url = url + '/connect///?format=json';
+    const before = seen.length;
+    expect(await callApiUpstream(config, 'billing.getInvoice', { id: 'i10' })).toMatchObject({
+      success: true, result: { id: 'i10', total: 42 },
+    });
+    expect(seen.slice(before).map(request => request.path)).toEqual(['/connect/billing.v1.Invoices/Get?format=json']);
   });
 
   it('validates config (kinds, duplicates, names)', () => {
