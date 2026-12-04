@@ -8,14 +8,25 @@ import { expect, it } from 'vitest';
 import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission } from '../src/security/execution-admission.js';
 import { openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
 import { migrateExecutionAdmissionService } from '../src/security/execution-admission-service.js';
-import { advanceExecutionAdmissionRecoveryAnchor, fetchExecutionAdmissionRecoveryAnchor } from '../src/security/execution-admission-recovery-anchor.js';
+import { advanceExecutionAdmissionRecoveryAnchor, fetchExecutionAdmissionRecoveryAnchor,
+  initializeExecutionAdmissionRecoveryAnchor, startExecutionAdmissionRecoveryAnchor } from '../src/security/execution-admission-recovery-anchor.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { hash } from '../src/security/witness-v2.js';
 import { cli, localCert, port, seal, sha, stop } from './helpers/witness-deployment.js';
 
-it.skipIf(process.platform === 'win32')('anchors exact Admission V2 receipts in an independent TLS process and detects a restored stale floor', async () => {
+it.skipIf(process.platform === 'win32').each(['subprocess', 'live-in-process'] as const)('anchors exact Admission V2 receipts over real TLS and detects a stale floor (%s)', async mode => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'admission-recovery-anchor-'));
   let child: ChildProcess | undefined;
+  let server: Awaited<ReturnType<typeof startExecutionAdmissionRecoveryAnchor>> | undefined;
+  async function closePeer() {
+    if (server) {
+      const current = server;
+      server = undefined;
+      current.closeAllConnections();
+      await new Promise<void>((done, reject) => current.close(error => error ? reject(error) : done()));
+    }
+    if (child) { await stop(child); child = undefined; }
+  }
   try {
     const signer = hybridKeygen('ml-dsa-65', 'native'), anchor = hybridKeygen('ml-dsa-65', 'native'), stream = randomUUID();
     const scope = { stream, tenant: 'tenant', domain: 'workload', subject: 'caller', workload: 'operation',
@@ -56,10 +67,15 @@ it.skipIf(process.platform === 'win32')('anchors exact Admission V2 receipts in 
     seal(configFile, { pin, db: anchorDb, signingKeyFile: anchorKeyFile, genesisReceiptFile, port: endpoint.port, tls: anchorTls,
       submitTokenSha256: sha(submitToken), readTokenSha256: sha(readToken) });
     seal(reader, { pin, endpoint }); seal(submit, { pin, endpoint: submitEndpoint });
-    expect(cli('pq', 'execution-admission', 'recovery-anchor', 'init', configFile, '--json')).toMatchObject({ ok: true, floor: genesisFloor });
+    if (mode === 'subprocess') {
+      expect(cli('pq', 'execution-admission', 'recovery-anchor', 'init', configFile, '--json')).toMatchObject({ ok: true, floor: genesisFloor });
+    } else {
+      expect(initializeExecutionAdmissionRecoveryAnchor(configFile)).toEqual(genesisFloor);
+    }
     const stale = join(custody, 'stale.db');
     copyFileSync(anchorDb, stale);
     async function launch() {
+      if (mode === 'live-in-process') { server = await startExecutionAdmissionRecoveryAnchor(configFile); return; }
       const current = child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'recovery-anchor', 'start', configFile, '--json']);
       await new Promise<void>((ready, reject) => {
         createInterface({ input: current.stdout! }).once('line', line => JSON.parse(line).ok ? ready() : reject(new Error('Anchor refused startup')));
@@ -76,13 +92,13 @@ it.skipIf(process.platform === 'win32')('anchors exact Admission V2 receipts in 
     const retry = await advanceExecutionAdmissionRecoveryAnchor(submit, genesisFloor, [next, tip]);
     expect(retry.payload).toMatchObject({ disposition: 'historical', floor: tipFloor });
     expect(new Set([before.payload.nonce, committed.payload.nonce, retry.payload.nonce]).size).toBe(3);
-    await stop(child!); child = undefined;
+    await closePeer();
     await launch();
     expect((await fetchExecutionAdmissionRecoveryAnchor(reader, tipFloor)).payload.floor).toEqual(tipFloor);
-    await stop(child!); child = undefined;
+    await closePeer();
     copyFileSync(stale, anchorDb);
     await launch();
     await expect(fetchExecutionAdmissionRecoveryAnchor(reader, tipFloor)).rejects.toThrow();
     expect((await fetchExecutionAdmissionRecoveryAnchor(reader)).payload.floor).toEqual(genesisFloor);
-  } finally { if (child) await stop(child); rmSync(dir, { recursive: true, force: true }); }
+  } finally { await closePeer(); rmSync(dir, { recursive: true, force: true }); }
 }, 30_000);
