@@ -1,6 +1,6 @@
 /** Bounded, transactional admission segments. No records are evicted and no lookup activates an operation. */
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fsyncSync, linkSync, lstatSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
@@ -192,10 +192,7 @@ export function retainExecutionAdmissionV2Floor(cfg: V2Store, proposed: Executio
     throw new Error('Admission V2 recovery candidate does not advance the configured pin');
   }
   const next = { sequence: proposed.payload.sequence, digest: executionAdmissionReceiptDigest(proposed) };
-  const path = resolve(output), parent = dirname(path), st = lstatSync(parent);
-  if (!st.isDirectory() || st.uid !== process.getuid?.() || (st.mode & 0o077) || realpathSync(parent) !== parent) {
-    throw new Error('Recovery receipt needs a private custodian directory');
-  }
+  const path = resolve(output), parent = dirname(path);
   const { db, checkIdentity } = open(cfg.db, false, true);
   let snapshot: State;
   try {
@@ -205,15 +202,32 @@ export function retainExecutionAdmissionV2Floor(cfg: V2Store, proposed: Executio
     requireFloor(snapshot, next);
     db.exec('COMMIT');
   } finally { db.close(); }
-  const tmp = mkdtempSync(join(parent, '.admission-floor-')), file = join(tmp, 'receipt.json');
+  const directory = openSync(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
-    const fd = openSync(file, 'wx', 0o600);
-    try { writeFileSync(fd, canonical(proposed) + '\n'); fsyncSync(fd); } finally { closeSync(fd); }
-    // Same-directory publication without replacement; the old independently retained file is untouched.
-    linkSync(file, path);
-  } finally { rmSync(tmp, { recursive: true, force: true }); }
-  const directory = openSync(parent, constants.O_RDONLY | constants.O_DIRECTORY);
-  try { fsyncSync(directory); } finally { closeSync(directory); }
+    const opened = fstatSync(directory);
+    const assertCustodianPath = () => {
+      const currentDir = lstatSync(parent);
+      if (!currentDir.isDirectory() || currentDir.dev !== opened.dev || currentDir.ino !== opened.ino ||
+          currentDir.uid !== process.getuid?.() || (currentDir.mode & 0o077) || realpathSync(parent) !== parent) {
+        throw new Error('Recovery receipt needs a stable private custodian directory');
+      }
+    };
+    assertCustodianPath();
+    const tmp = mkdtempSync(join(parent, '.admission-floor-')), file = join(tmp, 'receipt.json');
+    try {
+      const fd = openSync(file, 'wx', 0o600);
+      try { writeFileSync(fd, canonical(proposed) + '\n'); fsyncSync(fd); } finally { closeSync(fd); }
+      // POSIX trusted directory owner; the Node path APIs are not descriptor-relative.
+      // Refuse observed directory replacement rather than reopening an unchecked path for fsync.
+      assertCustodianPath();
+      linkSync(file, path);
+    } finally {
+      assertCustodianPath();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+    fsyncSync(directory);
+    assertCustodianPath();
+  } finally { closeSync(directory); }
   return { ...next, verifiedThrough: snapshot.entries.length, sealedSegments: snapshot.sealed, manifestHead: snapshot.manifestHead };
 }
 

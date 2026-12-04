@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -104,6 +104,9 @@ it.skipIf(process.platform === 'win32')('migrates V1, seals two full 512-decisio
     const custody = join(dir, 'recovery-custody'); mkdirSync(custody, { mode: 0o700 });
     const externalReceipt = join(custody, 'floor-1026.json'), candidate = join(dir, 'candidate.json'), scopesFile = join(dir, 'scopes.json');
     seal(candidate, next.receipt); seal(scopesFile, [scope]);
+    const alias = join(dir, 'custody-alias'); symlinkSync(custody, alias);
+    expect(() => retainExecutionAdmissionV2FloorFiles(db, reader, scopesFile, migrationReceiptFile, migrationReceiptFile,
+      candidate, join(alias, 'floor-via-alias.json'))).toThrow();
     expect(retainExecutionAdmissionV2FloorFiles(db, reader, scopesFile, migrationReceiptFile, migrationReceiptFile, candidate, externalReceipt))
       .toMatchObject({ sequence: 1026, verifiedThrough: 1026, sealedSegments: 2 });
     expect(() => retainExecutionAdmissionV2FloorFiles(db, reader, scopesFile, migrationReceiptFile, externalReceipt, candidate,
