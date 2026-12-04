@@ -5,16 +5,26 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { executionAdmissionReceiptDigest, verifyExecutionAdmissionResponse } from '../src/security/execution-admission.js';
-import { claimExecutionAdmission, lookupExecutionAdmission } from '../src/security/execution-admission-service.js';
+import { bindExecutionAdmissionClients, claimExecutionAdmission, executionAdmissionClientRoots, initExecutionAdmissionService, inspectExecutionAdmissionFiles, lookupExecutionAdmission, startExecutionAdmissionService } from '../src/security/execution-admission-service.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { trustRequest } from '../src/security/trust-service-io.js';
 import { hash } from '../src/security/witness-v2.js';
 import { cli, localCert, port, seal, sha, stop } from './helpers/witness-deployment.js';
 
 describe.skipIf(process.platform === 'win32')('Phase XV one-shot execution admission witness', () => {
-  it('only activates one request; preserves signed historical observations and retained floors across recycle', async () => {
+  it.each(['subprocess', 'in-process'] as const)('only activates one request and retains signed history across %s restart', async mode => {
     const dir = mkdtempSync(join(realpathSync(tmpdir()), 'admission-witness-'));
     let child: ChildProcess | undefined;
+    let service: Awaited<ReturnType<typeof startExecutionAdmissionService>> | undefined;
+    async function shutdown() {
+      if (child) { await stop(child); child = undefined; }
+      if (service) {
+        const closing = service;
+        service = undefined;
+        closing.closeAllConnections();
+        await new Promise<void>(resolve => closing.close(() => resolve()));
+      }
+    }
     try {
       const tls = localCert(dir), servicePort = await port(), key = hybridKeygen('ml-dsa-65', 'native');
       const stream = randomUUID(), root = { stream, witnessId: 'independent-dispatch', publicKey: key.publicKey };
@@ -32,9 +42,11 @@ describe.skipIf(process.platform === 'win32')('Phase XV one-shot execution admis
       seal(serviceFile, { port: servicePort, tls, db, signingKeyFile: signFile, witnessId: root.witnessId, stream,
         witnessKeyDigest: hash(key.publicKey), scopes: [scope],
         claimTokenSha256: sha(claimToken), readTokenSha256: sha(readToken) });
-      expect(cli('pq', 'execution-admission', 'init', serviceFile, '--json')).toEqual({ ok: true });
+      if (mode === 'subprocess') expect(cli('pq', 'execution-admission', 'init', serviceFile, '--json')).toEqual({ ok: true });
+      else initExecutionAdmissionService(serviceFile);
 
       async function start() {
+        if (mode === 'in-process') { service = await startExecutionAdmissionService(serviceFile); return; }
         const p = child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'start', serviceFile, '--json']);
         await new Promise<void>((ready, reject) => {
           let out = '', stderr = '';
@@ -66,10 +78,25 @@ describe.skipIf(process.platform === 'win32')('Phase XV one-shot execution admis
 
       const scopesFile = join(dir, 'scope-list.json');
       seal(scopesFile, [scope]);
-      expect(cli('pq', 'execution-admission', 'inspect', db, readConfig, scopesFile, '--json'))
-        .toMatchObject({ ok: true, sequence: 1, receiptDigest: floor.digest });
+      if (mode === 'subprocess') {
+        expect(cli('pq', 'execution-admission', 'inspect', db, readConfig, scopesFile, '--json'))
+          .toMatchObject({ ok: true, sequence: 1, receiptDigest: floor.digest });
+      } else {
+        expect(inspectExecutionAdmissionFiles(db, readConfig, scopesFile))
+          .toEqual({ stream, sequence: 1, receiptDigest: floor.digest });
+        const writer = executionAdmissionClientRoots(claimConfig), reader = executionAdmissionClientRoots(readConfig);
+        const pinned = bindExecutionAdmissionClients(writer, reader);
+        writer.roots.witnessId = reader.roots.witnessId = 'different-root';
+        expect(await pinned.lookup(owner, floor)).toEqual(first);
+        await expect(pinned.claim({ ...body, requestDigest: hash('other live request') }, floor)).rejects.toThrow();
+        await expect(pinned.lookup({ ...owner, stream: randomUUID() }, floor)).rejects.toThrow('stream mismatch');
+        await expect(pinned.claim({ ...body, stream: randomUUID() }, floor)).rejects.toThrow('stream mismatch');
+        await trustRequest(claimEndpoint, '/v1/claim', 16384, { nonce, input: {} }, 400);
+        await trustRequest(endpoint, '/invalid', 16384, undefined, 404);
+        expect(await trustRequest(endpoint, '/healthz', 16384)).toEqual({ ok: true });
+      }
 
-      await stop(child!);
+      await shutdown();
       const snapshot = join(dir, 'old.db'); copyFileSync(db, snapshot);
       await start();
       // This gateway retained no local floor and generated another journal execution ID after restart.
@@ -90,9 +117,9 @@ describe.skipIf(process.platform === 'win32')('Phase XV one-shot execution admis
 
       // The independent witness's database itself was rolled back to the first signed receipt. A caller
       // retaining the newer floor may not claim again or receive a false authenticated "unknown".
-      await stop(child!); copyFileSync(snapshot, db); await start();
+      await shutdown(); copyFileSync(snapshot, db); await start();
       await expect(claimExecutionAdmission(claimConfig, lost, latest)).rejects.toThrow();
       await expect(lookupExecutionAdmission(readConfig, owner, latest)).rejects.toThrow();
-    } finally { if (child) await stop(child); rmSync(dir, { recursive: true, force: true }); }
+    } finally { await shutdown(); rmSync(dir, { recursive: true, force: true }); }
   }, 30_000);
 });

@@ -38,7 +38,7 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('Phase XV independent execution continuity', () => {
-  it('kills a real Gateway, restores a pre-operation backup, and does not repeat the unanchored non-idempotent GraphQL mutation', async () => {
+  it.each(['restart-after-SIGKILL', 'live-recovery'] as const)('never repeats a non-idempotent GraphQL mutation during %s', async mode => {
     const f = deployed = await deployment();
     const scope = { tenant: 'team', subject: 'inventory-worker', purpose: 'workload-identity' };
     const target = { ...f.target, ...scope };
@@ -232,7 +232,9 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       await until(() => fetch(base + '/api/v1/health'), r => r.ok);
       return child;
     };
-    let gateway = await startStrictGateway();
+    let gateway: ChildProcess | undefined;
+    if (mode === 'live-recovery') await startGateway();
+    else gateway = await startStrictGateway();
     const before = join(dir, 'before-independent.sqlite');
     copyFileSync(evidenceFile, before);
     expect((await post('/challenge', { workload: 'stock-graphql', argumentsDigest: workloadArgumentsDigest(structured) })).status).toBe(403);
@@ -246,15 +248,24 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     await until(async () => graphqlCalls, n => n === 1);
     expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
     expect((await fetchExecutionWitnessHead(reader!, genesis)).payload.sequence).toBe(3); // the operation stayed unanchored
-    await stop(gateway); // SIGKILL; no graceful audit flush
-    copyFileSync(before, evidenceFile);
-    gateway = await startStrictGateway();
+    if (gateway) {
+      await stop(gateway); // SIGKILL; no graceful audit flush
+      copyFileSync(before, evidenceFile);
+      gateway = await startStrictGateway();
+    }
     const query = await until(() => post('/status-challenge', { workload: 'stock-graphql', operationId }), r => r.ok);
     const queryChallenge = await query.json() as Parameters<typeof workloadProofBytes>[0];
     const recovered = await post('/status', { arguments: { operationId }, nonce: queryChallenge.nonce,
       signature: hybridSign(f.regKey.privateKey, workloadProofBytes(queryChallenge), 'native') });
-    expect(await recovered.json()).toMatchObject({ executionId: initialExecutionId, state: 'outcome-unknown',
-      evidence: 'recovery-required', admission: 'independent-historical', retryable: false });
+    const recoveredBody = await recovered.json();
+    if (mode === 'restart-after-SIGKILL') {
+      expect(recoveredBody).toMatchObject({ executionId: initialExecutionId, state: 'outcome-unknown',
+        evidence: 'recovery-required', admission: 'independent-historical', retryable: false });
+    } else {
+      expect(recoveredBody).toMatchObject({ executionId: initialExecutionId, state: 'upstream-response-observed', retryable: false });
+      const assurance = await fetch(base + '/api/v1/admin/api-upstreams/assurance', { headers: { authorization: 'Bearer ' + adminKey } });
+      expect(assurance.status).toBe(200);
+    }
     const duplicate = await (await make('stock-graphql', structured, operationId))();
     expect(duplicate.status).toBe(202);
     expect(await duplicate.json()).toMatchObject({ executionId: initialExecutionId, duplicate: true, retryable: false });
@@ -262,6 +273,6 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     expect(graphqlCalls).toBe(1);
     expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
     await until(async () => calls, n => n === 2);
-    await stop(gateway);
+    if (gateway) await stop(gateway);
   }, 50_000);
 });
