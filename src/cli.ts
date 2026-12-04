@@ -1095,6 +1095,24 @@ trustCommand(executionAdmissionCmd.command('migrate-v2 <config> <v1-database>'))
     } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionAdmissionMigrationRefused' })); process.exitCode = 1; }
   });
 
+trustCommand(executionAdmissionCmd.command('export-v2-segment <database> <reader-profile> <scopes-file> <migration-receipt> <segment> <output>'))
+  .option('--retained-receipt <file>', 'Require this independently retained receipt before export')
+  .action(async (db: string, reader: string, scopesFile: string, migration: string, segment: string, output: string,
+    options: { retainedReceipt?: string }) => {
+    try {
+      if (!/^[1-9][0-9]{0,2}$/.test(segment)) throw new Error('Invalid segment number');
+      const { readExecutionAdmissionInspectionInputs, readRetainedExecutionAdmissionFloor } =
+        await import('./security/execution-admission-service.js');
+      const { exportDetachedAdmissionV2Segment } = await import('./security/execution-admission-v2-archive.js');
+      const { roots, scopes, migrationDigest } = readExecutionAdmissionInspectionInputs(reader, scopesFile);
+      const migrationFloor = readRetainedExecutionAdmissionFloor(migration, roots);
+      const retainedFloor = options.retainedReceipt ? readRetainedExecutionAdmissionFloor(options.retainedReceipt, roots, 2) : undefined;
+      const archive = exportDetachedAdmissionV2Segment({ db, roots, scopes, migrationFloor, retainedFloor,
+        expectedMigrationDigest: migrationDigest }, Number(segment), output);
+      console.log(JSON.stringify({ ok: true, ...archive }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionAdmissionSegmentExportRefused' })); process.exitCode = 1; }
+  });
+
 trustCommand(executionAdmissionCmd.command('retain-v2-floor <database> <reader-profile> <scopes-file> <migration-receipt> <current-receipt> <candidate-receipt> <new-pin>'))
   .action(async (db: string, reader: string, scopes: string, migration: string, current: string, candidate: string, output: string) => {
     try {

@@ -10,16 +10,19 @@ import { bearerMatches, boundedBody, listenLocal, localEndpoint, protectedText, 
 import { digestHex, hash } from './witness-v2.js';
 import {
   attestExecutionAdmission, executionAdmissionClaim, ExecutionAdmissionConflict, executionAdmissionFloor, executionAdmissionLookup,
-  executionAdmissionNonce, executionAdmissionScope, executionAdmissionFloorV2, executionAdmissionTransaction, initializeExecutionAdmission, inspectExecutionAdmission,
+  executionAdmissionNonce, executionAdmissionOwner, executionAdmissionScope, executionAdmissionFloorV2, executionAdmissionTransaction, initializeExecutionAdmission, inspectExecutionAdmission,
   executionAdmissionReceiptDigest, verifyExecutionAdmissionReceipt, verifyExecutionAdmissionResponse, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor, type ExecutionAdmissionLookup,
   type ExecutionAdmissionReceipt, type ExecutionAdmissionResult, type ExecutionAdmissionRoots,
 } from './execution-admission.js';
-import { migrateExecutionAdmissionV2, openExecutionAdmissionV2, retainExecutionAdmissionV2Floor } from './execution-admission-v2.js';
+import { MAX_ADMISSION_V2_SEGMENTS, migrateExecutionAdmissionV2, openExecutionAdmissionV2, retainExecutionAdmissionV2Floor } from './execution-admission-v2.js';
+import { openDetachedAdmissionV2History } from './execution-admission-v2-archive.js';
 
 const config = z.object({
   port: servicePort, tls: serviceTls, db: trustPath, signingKeyFile: trustPath,
   witnessId: trustId, stream: z.uuidv4(), witnessKeyDigest: digestHex,
-  v2: z.object({ migrationReceiptFile: trustPath, migrationDigest: digestHex.optional() }).strict().optional(),
+  v2: z.object({ migrationReceiptFile: trustPath, migrationDigest: digestHex.optional(),
+    archivePins: z.array(z.object({ file: trustPath, digest: digestHex }).strict()).min(1).max(MAX_ADMISSION_V2_SEGMENTS).optional(),
+  }).strict().refine(v => !v.archivePins || !!v.migrationDigest).optional(),
   scopes: z.array(executionAdmissionScope).min(1).max(64), retainedReceiptFile: trustPath.optional(), claimTokenSha256: digestHex, readTokenSha256: digestHex,
 }).strict();
 function requests(format: 1 | 2) {
@@ -56,11 +59,18 @@ export function migrateExecutionAdmissionService(file: string, v1: string) {
 
 export async function startExecutionAdmissionService(file: string) {
   const { c, privateKey, store, v2 } = setup(file);
-  const format = v2 ? 2 : 1, schemas = requests(format);
+  const format = v2 ? 2 : 1, schemas = requests(format), serverTls = tlsOptions(c.tls);
+  const archive = v2?.expectedMigrationDigest && c.v2?.archivePins
+    ? openDetachedAdmissionV2History({ ...v2, expectedMigrationDigest: v2.expectedMigrationDigest }, c.v2.archivePins)
+    : undefined;
   const segmentStore = v2 ? openExecutionAdmissionV2(v2, privateKey) : undefined;
-  if (!segmentStore) inspectExecutionAdmission(store);
+  try {
+    if (!segmentStore) inspectExecutionAdmission(store);
+    if (archive && segmentStore) segmentStore.requireDetachedPrefix(archive.range.segments,
+      { sequence: archive.range.last, digest: archive.range.receiptDigest }, archive.range.manifestDigest);
+  } catch (error) { segmentStore?.close(); throw error; }
   let window = performance.now(), reads = 0, claims = 0;
-  const server = createServer({ ...serverLimits, ...tlsOptions(c.tls) }, async (req, res) => {
+  const server = createServer({ ...serverLimits, ...serverTls }, async (req, res) => {
     try {
       if (req.method === 'GET' && req.url === '/healthz') return trustResponse(res, 200, { ok: true });
       const claim = req.method === 'POST' && req.url === '/v' + format + '/claim';
@@ -73,8 +83,19 @@ export async function startExecutionAdmissionService(file: string) {
       if (!parsed.success) throw new TrustHttpError(400, 'InvalidInput');
       if (res.destroyed || req.socket.destroyed) return;
       const { nonce, floor, input } = parsed.data;
-      const decision = segmentStore ? segmentStore.decide(input, floor, claim)
+      let decision = segmentStore ? segmentStore.decide(input, floor, claim)
         : executionAdmissionTransaction(store, input, floor, claim ? privateKey : undefined);
+      if (archive && decision.disposition === 'historical' && decision.receipt &&
+          decision.receipt.payload.sequence >= archive.range.first && decision.receipt.payload.sequence <= archive.range.last) {
+        // Hot store authenticates request scope, floor and any claim binding; the separately pinned
+        // physical archive must agree before the recorded historical result can be returned.
+        const historical = archive.lookup(executionAdmissionOwner(input));
+        if (historical.status !== 'VerifiedHistorical' ||
+            executionAdmissionReceiptDigest(historical.receipt) !== executionAdmissionReceiptDigest(decision.receipt)) {
+          throw new Error('Detached admission history disagrees with local history');
+        }
+        decision = { disposition: 'historical', receipt: historical.receipt };
+      }
       // The ephemeral activation is signed after the durable commit, then emitted only on this response.
       // Loss of the response does not return dispatch eligibility to a later retry.
       return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, decision, nonce, claim ? 'claim' : 'lookup', input, floor, format, v2?.expectedMigrationDigest));
@@ -110,9 +131,9 @@ export function readRetainedExecutionAdmissionFloor(file: string, roots: Executi
 }
 
 export function readExecutionAdmissionInspectionInputs(readerProfile: string, scopesFile: string) {
-  const { roots } = executionAdmissionClientRoots(readerProfile);
+  const { roots, migrationDigest } = executionAdmissionClientRoots(readerProfile);
   const scopes = z.array(executionAdmissionScope).min(1).max(64).parse(JSON.parse(protectedText(scopesFile, 64 * 1024, false)));
-  return { roots, scopes };
+  return { roots, scopes, migrationDigest };
 }
 
 /** Offline inspection: no service network calls, daemon signing key, or repair. */

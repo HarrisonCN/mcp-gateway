@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
@@ -17,6 +17,7 @@ import { fetchExecutionWitnessHead, submitExecutionWitnessCheckpointObject } fro
 import { normalizeTrustSnapshot } from '../src/security/trust-store.js';
 import { hash, verifyPublication } from '../src/security/witness-v2.js';
 import { cli, deployment, localCert, port, seal, sha, stop } from './helpers/witness-deployment.js';
+import { reportStrictMeasurement, startStrictMeasurement, type StrictTiming } from './helpers/strict-workload-benchmark.js';
 
 let deployed: Awaited<ReturnType<typeof deployment>> | undefined;
 const children: ChildProcess[] = [];
@@ -40,7 +41,10 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('Phase XV independent execution continuity', () => {
-  it.each(['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary'] as const)('never repeats a non-idempotent GraphQL mutation during %s', async mode => {
+  const modes = ['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary'] as const;
+  const cases: ReadonlyArray<(typeof modes)[number] | 'strict-benchmark'> =
+    process.env.SIGILRAIL_STRICT_BENCH === '1' ? [...modes, 'strict-benchmark'] : modes;
+  it.each(cases)('never repeats a non-idempotent GraphQL mutation during %s', async mode => {
     const f = deployed = await deployment();
     const scope = { tenant: 'team', subject: 'inventory-worker', purpose: 'workload-identity' };
     const target = { ...f.target, ...scope };
@@ -218,7 +222,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     seal(adWriter!, { ...admissionRoots, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adWriterToken } });
     seal(adReader!, { ...admissionRoots, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adReaderToken } });
     cli('pq', 'execution-admission', 'init', adConfig!, '--json');
-    if (mode === 'v2-capacity-boundary') {
+    if (mode === 'v2-capacity-boundary' || mode === 'strict-benchmark') {
       const fixtureClaim = (i: number) => ({ ...scopes[0]!, operationKey: hash({ fixture: i }), requestDigest: hash({ workload: i }), executionId: randomUUID() });
       const legacy = executionAdmissionTransaction({ db: adProvision.db, roots: admissionRoots, scopes },
         fixtureClaim(0), undefined, adKey.privateKey).receipt!;
@@ -231,8 +235,12 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       const seed = openExecutionAdmissionV2({ db, roots: admissionRoots, scopes, expectedMigrationDigest: migrationDigest,
         migrationFloor: { sequence: 1, digest: executionAdmissionReceiptDigest(legacy) } }, adKey.privateKey);
       try {
-        for (let i = 1; i <= 510; i++) expect(seed.decide(fixtureClaim(i), undefined, true).disposition).toBe('new');
-        expect(seed.status()).toMatchObject({ sequence: 511, sealedSegments: 0 });
+        if (mode === 'v2-capacity-boundary') {
+          for (let i = 1; i <= 510; i++) expect(seed.decide(fixtureClaim(i), undefined, true).disposition).toBe('new');
+          expect(seed.status()).toMatchObject({ sequence: 511, sealedSegments: 0 });
+        } else {
+          expect(seed.status()).toMatchObject({ sequence: 1, sealedSegments: 0 });
+        }
       } finally { seed.close(); }
       seal(adConfig!, { ...adProvision, db, v2: { migrationReceiptFile, migrationDigest } });
       seal(adWriter!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adWriterToken } });
@@ -248,7 +256,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     const settings = JSON.parse(readFileSync(file, 'utf8'));
     seal(file, { ...settings, workloadEvidenceStream: bundle.stream, workloadAuditContinuity: { readerFile: reader,
       continuous: { writerFile: writer, refreshMs: 500, leaseMs: 2400,
-        maxUnanchoredEvents: 64, maxUnsignedEvents: 32, maxUnsignedAgeMs: 40000, maxUnanchoredAgeMs: 65000, signAfterMs: 30000 } },
+        maxUnanchoredEvents: 64, maxUnsignedEvents: 32, maxUnsignedAgeMs: 40000, maxUnanchoredAgeMs: 65000, signAfterMs: mode === 'strict-benchmark' ? 500 : 30000 } },
       workloadIndependentAdmission: { writerFile: adWriter, readerFile: adReader } });
     const startStrictGateway = async () => {
       const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config]);
@@ -256,6 +264,82 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       await until(() => fetch(base + '/api/v1/health'), r => r.ok);
       return child;
     };
+    if (mode === 'strict-benchmark') {
+      const gateway = await startStrictGateway();
+      const challengeReady = () => post('/challenge', { workload: 'inventory-connect-v2', operationId: randomUUID(), argumentsDigest: workloadArgumentsDigest(args) });
+      await until(challengeReady, r => r.ok); // Readiness only; the timed sample never retries.
+      await sleep(1100); // Keep the abandoned readiness challenge outside the timed nonce budget.
+
+      const perProtocol = Number(process.env.SIGILRAIL_STRICT_BENCH_PER_PROTOCOL ?? '16');
+      if (!Number.isSafeInteger(perProtocol) || perProtocol < 8 || perProtocol > 40) throw new Error('Expected 8–40 samples per protocol');
+      const warmupPerProtocol = 2, cadence = 160;
+      const run = async (protocol: StrictTiming['protocol']): Promise<StrictTiming> => {
+        const workload = protocol === 'connect' ? 'inventory-connect-v2' : 'stock-graphql';
+        const arguments_ = protocol === 'connect' ? args : structured;
+        const t0 = performance.now();
+        let phase: StrictTiming['phase'] = 'challenge', challengeMs = 0, clientProofMs: number | undefined, callMs: number | undefined;
+        let status: number | undefined;
+        try {
+          const issued = await post('/challenge', { workload, operationId: randomUUID(), argumentsDigest: workloadArgumentsDigest(arguments_) });
+          status = issued.status;
+          const challenge = await issued.json() as Parameters<typeof workloadProofBytes>[0];
+          challengeMs = performance.now() - t0;
+          if (!issued.ok) return { protocol, phase, status, challengeMs, endToEndMs: challengeMs, succeeded: false };
+          if (challenge.format !== 4) throw new Error('Expected typed strict workload challenge');
+          phase = 'proof';
+          const p0 = performance.now();
+          const signature = hybridSign(f.regKey.privateKey, workloadProofBytes(challenge), 'native');
+          clientProofMs = performance.now() - p0;
+          phase = 'call';
+          const c0 = performance.now();
+          const response = await post('/call', { nonce: challenge.nonce, arguments: arguments_, signature });
+          status = response.status;
+          const result = await response.json();
+          callMs = performance.now() - c0;
+          const succeeded = response.status === 200 && result.success === true && Boolean(response.headers.get('sigilrail-execution-id')) &&
+            (protocol === 'connect' ? result.result?.sku === 'demo' : result.result?.stock?.sku === 'demo');
+          return { protocol, phase, status, challengeMs, clientProofMs, callMs, endToEndMs: performance.now() - t0, succeeded };
+        } catch {
+          return { protocol, phase, status, challengeMs, clientProofMs, callMs, endToEndMs: performance.now() - t0, succeeded: false };
+        }
+      };
+      for (let i = 0; i < warmupPerProtocol * 2; i++) {
+        expect((await run(i % 2 === 0 ? 'connect' : 'graphql')).succeeded).toBe(true);
+        await sleep(cadence);
+      }
+      const sequenceBefore = journal.admissionFloor()?.sequence;
+      expect(sequenceBefore).toBe(1 + warmupPerProtocol * 2);
+      const auditBefore = journal.auditState().receipt?.payload.sequence;
+      expect(auditBefore).toBeGreaterThanOrEqual(3);
+      let commit: string | null = null;
+      try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(); } catch { /* source unavailable */ }
+      const measures = startStrictMeasurement(gateway.pid!);
+      const raw: StrictTiming[] = [];
+      let measured: ReturnType<typeof measures.stop>;
+      try {
+        for (let i = 0; i < perProtocol * 2; i++) {
+          const pace = performance.now();
+          raw.push(await run(i % 2 === 0 ? 'connect' : 'graphql'));
+          if (i + 1 < perProtocol * 2) await sleep(Math.max(0, cadence - (performance.now() - pace)));
+        }
+      } finally { measured = measures.stop(); }
+      const accepted = raw.filter(t => t.succeeded).length;
+      const auditTarget = 3 + (warmupPerProtocol * 2 + accepted) * 3;
+      const verifiedHead = await until(async () => journal.auditState().receipt?.payload.sequence, seq => seq >= auditTarget)
+        .catch(() => undefined);
+      reportStrictMeasurement(raw, { ...measured, sourceCommit: commit, runOrder: 'alternating', measuredPerProtocol: perProtocol,
+        warmupPerProtocol, startCadenceMs: cadence, admissionSequenceBefore: sequenceBefore!,
+        admissionSequenceAfter: journal.admissionFloor()!.sequence, anchoredThroughBefore: auditBefore!,
+        anchoredThroughAfter: verifiedHead ?? journal.auditState().receipt?.payload.sequence ?? null,
+        auditCaughtUp: verifiedHead !== undefined });
+      expect(accepted).toBe(perProtocol * 2);
+      expect(verifiedHead).toBeGreaterThanOrEqual(auditTarget);
+      expect(journal.admissionFloor()?.sequence).toBe(1 + warmupPerProtocol * 2 + accepted);
+      await until(async () => calls, n => n === 1 + warmupPerProtocol + perProtocol);
+      await until(async () => graphqlCalls, n => n === warmupPerProtocol + perProtocol);
+      expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n'.repeat(warmupPerProtocol + perProtocol));
+      return;
+    }
     let gateway: ChildProcess | undefined;
     if (mode !== 'restart-after-SIGKILL') await startGateway();
     else gateway = await startStrictGateway();

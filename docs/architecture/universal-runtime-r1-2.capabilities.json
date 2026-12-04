@@ -211,6 +211,22 @@
       ]
     },
     {
+      "id": "admission-v2-detached-history-prefix",
+      "status": "Integration Verified",
+      "entry": "Offline physical segment export and opt-in pinned HTTPS historical cross-check",
+      "source": [
+        "src/security/execution-admission-v2-archive.ts",
+        "src/security/execution-admission-service.ts"
+      ],
+      "test": [
+        "test/execution-admission-v2-archive-xviii.test.ts"
+      ],
+      "limitations": [
+        "Positive proof of membership only within the configured contiguous prefix. Not an authenticated absence proof for the complete history.",
+        "The verified active database still retains all rows. No eviction, physical successor activation, enlarged write capacity or automatic independent pin advancement."
+      ]
+    },
+    {
       "id": "strict-witnessed-protocol-outcomes",
       "status": "Integration Verified",
       "entry": "Protected unary Connect and configured GraphQL outcome/ledger recording",
