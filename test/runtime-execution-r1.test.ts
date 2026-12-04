@@ -4,7 +4,7 @@ import { afterEach, expect, it } from 'vitest';
 import ts from 'typescript';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { dispatchRefusal, executionContext } from '../src/runtime/execution.js';
+import { dispatchRefusal, executionContext, executionPermit } from '../src/runtime/execution.js';
 import { readBoundedJson, ResponseTooLarge } from '../src/transport/bounded-json.js';
 import { startStreamableHttpServer, type RemoteServer } from './fixtures/remote-servers.js';
 import { startFeatureGw, op, type FeatureGw } from './helpers/feature-gw.js';
@@ -46,6 +46,19 @@ it('binds the dispatch to immutable identity, authorized operation and generatio
   expect(dispatchRefusal(ctx, { ...ctx, tenant: 'other' })).toBe('identity-changed-after-authorization');
   expect(dispatchRefusal(ctx, { ...ctx, delegation })).toBe('identity-changed-after-authorization');
   expect(dispatchRefusal(ctx, ctx, AbortSignal.abort())).toBe('execution-cancelled');
+});
+
+it('uses a dispatch permit at most once and checks current eligibility before granting it', () => {
+  const ctx = executionContext({ target: { principal: 'workload:a', serverId: 'sidecar', name: 'lookup', kind: 'workload-connect' } });
+  let eligible = true;
+  const revoked = executionPermit(ctx, () => eligible);
+  eligible = false;
+  expect(revoked.consume(ctx)).toBe(false);
+  eligible = true;
+  expect(revoked.consume(ctx)).toBe(false);
+  const once = executionPermit(ctx, () => eligible);
+  expect(once.consume(ctx)).toBe(true);
+  expect(once.consume(ctx)).toBe(false);
 });
 
 it('bounds body bytes even for a response without a content-length', async () => {

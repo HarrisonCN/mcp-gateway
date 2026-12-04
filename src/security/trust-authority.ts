@@ -16,7 +16,7 @@ import { trustReceiptSigningBytes, type TrustReceipt, type TrustReceiptPayload }
 
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const absolutePath = z.string().max(4096).refine(isAbsolute);
-const purpose = z.enum(['gateway-identity', 'agent-identity', 'audit-signer', 'plugin-signer', 'gitops-signer',
+const purpose = z.enum(['gateway-identity', 'agent-identity', 'workload-identity', 'audit-signer', 'plugin-signer', 'gitops-signer',
   'configuration-signer', 'release-signer', 'federation-peer', 'edge-node']);
 const selector = z.object({ subject: trustId, tenant: trustId.nullable(), purpose, keyId: trustId, keyVersion: trustVersion }).strict();
 const role = z.enum(['read', 'register', 'lifecycle', 'revoke', 'anchor']);

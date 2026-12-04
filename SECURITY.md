@@ -124,3 +124,5 @@ The development branch contains an experimental independent hybrid witness with 
 An opt-in experimental Gateway freshness gate covers direct REST/MCP tool calls; it does not prove private key possession or revoke previously dispatched side effects. [Phase VIII.1 security boundaries](docs/v18/security-runtime-enforcement-phase8.md)
 
 Non-MCP API upstream dispatch is refused in witnessed mode. The controlled adapter accepts only configured operations on literal IPv4 loopback; it is not an egress proxy for arbitrary hostnames. [R1 dispatch boundaries](docs/architecture/runtime-execution-r1.md)
+
+The experimental workload Connect route is separate from the admin API. It requires local bounded proof challenges, exact capability/resource binding and two signatures under a current witnessed key. [Workload security boundary](docs/architecture/universal-runtime-r1-2.md)

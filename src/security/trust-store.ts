@@ -8,7 +8,7 @@ import { ed25519PublicKey, parseMlDsaKey, type HybridPublicKey } from './pq.js';
 export const trustId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/);
 export const trustVersion = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const trustTime = z.number().int().nonnegative().max(8_640_000_000_000_000);
-const purposes = ['gateway-identity', 'agent-identity', 'audit-signer', 'plugin-signer', 'gitops-signer',
+const purposes = ['gateway-identity', 'agent-identity', 'workload-identity', 'audit-signer', 'plugin-signer', 'gitops-signer',
   'configuration-signer', 'release-signer', 'federation-peer', 'edge-node'] as const;
 const keySelector = z.object({
   domain: trustId, subject: trustId, purpose: z.enum(purposes), tenant: trustId.nullable(),

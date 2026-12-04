@@ -23,6 +23,7 @@ const server = createServer({ requestTimeout: 2000, headersTimeout: 1000 }, asyn
     }
     const { sku } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (typeof sku !== 'string' || !/^[A-Za-z0-9_-]{1,48}$/.test(sku)) return reply(400, { code: 'invalid_argument' });
+    console.log(JSON.stringify({ event: 'lookup' }));
     return reply(200, { sku, inStock: sku === 'demo' });
   } catch {
     if (!res.destroyed) reply(400, { code: 'invalid_argument' });

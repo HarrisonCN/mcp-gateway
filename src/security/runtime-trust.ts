@@ -13,10 +13,27 @@ import { checkWitnessTransition, digestHex, hash, terminalPin, verifyPublication
 type Reference = TrustSnapshot['keys'][number];
 const binding = z.object({ client: trustId.refine(x => x.startsWith('key:')), tenant: trustId.nullable(),
   subject: trustId, keyId: trustId, keyVersion: trustVersion }).strict();
+const operationPart = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const workload = z.object({
+  id: trustId, tenant: trustId, subject: trustId, keyId: trustId, keyVersion: trustVersion,
+  upstream: operationPart, operation: operationPart, target: z.url().max(512),
+  resource: z.object({ argument: operationPart, value: z.string().min(1).max(128) }).strict(),
+  service: z.string().regex(/^[A-Za-z_][\w.]{0,127}$/), method: z.string().regex(/^[A-Za-z_]\w{0,63}$/),
+}).strict();
+export type WorkloadBinding = Readonly<z.infer<typeof workload>>;
 const settings = z.object({ roots: witnessRoots, authority: localEndpoint, witness: localEndpoint,
   floorDb: trustPath, initialPin: terminalPin, maxAgeMs: z.number().int().min(3000).max(freshnessLifetimeMs),
-  bindings: z.array(binding).min(1).max(256) }).strict().superRefine((s, ctx) => {
-  if (s.initialPin.revision < s.roots.terminal.revision || s.authority.port === s.witness.port ||
+  bindings: z.array(binding).max(256), workloadIdentity: z.object({ audience: trustId, bindings: z.array(workload).min(1).max(32) }).strict().optional() }).strict().superRefine((s, ctx) => {
+  const workloads = s.workloadIdentity?.bindings ?? [];
+  const tenantByTarget = new Map<string, string>();
+  let conflictingTarget = false;
+  for (const w of workloads) {
+    const tenant = tenantByTarget.get(w.target);
+    if (tenant !== undefined && tenant !== w.tenant) conflictingTarget = true;
+    tenantByTarget.set(w.target, w.tenant);
+  }
+  if (conflictingTarget || (!s.bindings.length && !workloads.length) || new Set(workloads.map(w => w.id)).size !== workloads.length ||
+      s.initialPin.revision < s.roots.terminal.revision || s.authority.port === s.witness.port ||
       new Set(s.bindings.map(b => JSON.stringify([b.client, b.tenant]))).size !== s.bindings.length) {
     ctx.addIssue({ code: 'custom', message: 'Invalid replica endpoints, bootstrap revision, or duplicate bindings' });
   }
@@ -71,6 +88,7 @@ export class RuntimeTrust {
   readonly #bindings = new Map<string, z.infer<typeof binding>>();
   readonly #clockWall = Date.now();
   readonly #clockMono = performance.now();
+  readonly #workloads = new Map<string, WorkloadBinding>();
   #lease?: { revision: number; end: number; keys: Map<string, Reference> };
   #loop?: NodeJS.Timeout;
   #stopped = true;
@@ -80,6 +98,7 @@ export class RuntimeTrust {
   constructor(file: string) {
     this.#cfg = readSettings(file);
     withFloor(this.#cfg, false, () => undefined);
+    for (const w of this.#cfg.workloadIdentity?.bindings ?? []) this.#workloads.set(w.id, Object.freeze({ ...w, resource: Object.freeze(w.resource) }));
     for (const b of this.#cfg.bindings) this.#bindings.set(JSON.stringify([b.client, b.tenant]), b);
   }
 
@@ -115,16 +134,28 @@ export class RuntimeTrust {
     const lease = this.#fresh(Date.now(), performance.now());
     return { fresh: Boolean(lease), revision: lease?.revision ?? 0, refreshFailed: this.#lastRefreshFailed };
   }
+  get workloadAudience() { return this.#cfg.workloadIdentity?.audience; }
+  get workloadDomain() { return this.#cfg.roots.domain; }
+  workload(id: string) { return this.#workloads.get(id); }
+  workloadKey(binding: WorkloadBinding) {
+    if (this.#workloads.get(binding.id) !== binding) return undefined;
+    const k = this.#eligible('workload-identity', binding);
+    return k?.publicKey.mldsa.alg === 'ml-dsa-65' ? structuredClone(k.publicKey) : undefined;
+  }
+  #eligible(purpose: 'agent-identity' | 'workload-identity', binding: { tenant: string | null; subject: string; keyId: string; keyVersion: number }) {
+    const now = Date.now();
+    const l = this.#fresh(now, performance.now());
+    const key = l?.keys.get(JSON.stringify([purpose, binding.tenant, binding.subject, binding.keyId, binding.keyVersion]));
+    return key?.status === 'active' && now - skewMs >= Math.max(key.validFrom, key.statusChangedAt) && now + skewMs < key.validUntil
+      ? key : undefined;
+  }
   refuse(client: string | undefined, tenant: string | undefined, direct: boolean): Refusal | undefined {
     const b = direct && client ? this.#bindings.get(JSON.stringify([client, tenant ?? null])) : undefined;
     if (!b) return 'runtime-trust-binding-required';
     const now = Date.now();
     const l = this.#fresh(now, performance.now());
     if (!l) return this.#lease ? 'runtime-trust-expired' : 'runtime-trust-unavailable';
-    const key = l.keys.get(JSON.stringify([b.tenant, b.subject, b.keyId, b.keyVersion]));
-    if (!key || key.status !== 'active' || now - skewMs < Math.max(key.validFrom, key.statusChangedAt) || now + skewMs >= key.validUntil) {
-      return 'runtime-trust-key-ineligible';
-    }
+    if (!this.#eligible('agent-identity', b)) return 'runtime-trust-key-ineligible';
     return undefined;
   }
 
@@ -163,7 +194,9 @@ export class RuntimeTrust {
     }
     const keys = new Map<string, Reference>();
     for (const k of head.candidate.snapshot.keys) {
-      if (k.domain === cfg.roots.domain && k.purpose === 'agent-identity') keys.set(JSON.stringify([k.tenant, k.subject, k.keyId, k.keyVersion]), k);
+      if (k.domain === cfg.roots.domain && (k.purpose === 'agent-identity' || k.purpose === 'workload-identity')) {
+        keys.set(JSON.stringify([k.purpose, k.tenant, k.subject, k.keyId, k.keyVersion]), k);
+      }
     }
     withFloor(cfg, false, (latest, save) => {
       if (hash(latest) !== hash(floor)) throw new Error('Concurrent replica floor update');

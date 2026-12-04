@@ -19,6 +19,7 @@ import { loadFeature, loadRecord, dependencyOrder, dependentsOf, failureOf as mo
 export type { Principal };
 
 export interface FeatureContext {
+  workloadTrust?: import('../security/runtime-trust.js').RuntimeTrust;
   config: () => GatewayConfig;
   tools: () => ToolInfo[];
   /** Gateway-owned upstream TLS diagnostics. */
@@ -135,6 +136,8 @@ export interface FeatureModule {
   capabilities?: readonly ModuleCapability[];
   /** Routes for any authenticated client (not only operators) under `/api/v1/features/<id>` (7.7). */
   mountClient?: (router: Router, ctx: FeatureContext) => void;
+  /** Reserved built-in workload ingress; the adapter owns proof authentication. */
+  mountWorkload?: (router: Router, ctx: FeatureContext) => void;
   /**
    * Lifecycle (13.0, all optional). The kernel calls them in dependency order — `init` once when the module becomes
    * active (before its routes are mounted), `reconfigure` on every config reload while it stays active, `disable`
@@ -365,11 +368,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
 
   // Each module gets a fixed holder router in the stack (so route listings and the auth matrix see every mounted
   // route); the module's own routers are added to its holder once it is active.
-  const holders = new Map<string, { admin: express.Router; client: express.Router }>();
+  const holders = new Map<string, { admin: express.Router; client: express.Router; workload: express.Router }>();
   const mounted = new Set<string>();
   const holder = (id: string) => {
     let h = holders.get(id);
-    if (!h) holders.set(id, (h = { admin: express.Router(), client: express.Router() }));
+    if (!h) holders.set(id, (h = { admin: express.Router(), client: express.Router(), workload: express.Router() }));
     return h;
   };
   const mount = (m: FeatureModule) => {
@@ -383,6 +386,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       m.mountClient(client, ctxFor(m.id));
       h.client.use(client);
     }
+    if (m.id === 'api-upstreams' && ctx.workloadTrust?.workloadAudience && m.mountWorkload) {
+      const proofRoutes = express.Router();
+      m.mountWorkload(proofRoutes, ctxFor(m.id));
+      h.workload.use(proofRoutes);
+    }
     mounted.add(m.id);
   };
   /** 13.4.0: release what a module's mount started (its `onStop` cleanups) and take its routes down. */
@@ -392,6 +400,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     if (h) {
       (h.admin as unknown as { stack: unknown[] }).stack.length = 0;
       (h.client as unknown as { stack: unknown[] }).stack.length = 0;
+      (h.workload as unknown as { stack: unknown[] }).stack.length = 0;
     }
     mounted.delete(id);
   };
@@ -654,6 +663,9 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     const h = holder(id);
     router.use(`/admin/${id}`, deps.authenticate, operator, gateFor(id), h.admin);
     router.use(`/features/${id}`, deps.authenticate, gateFor(id), h.client);
+    if (id === 'api-upstreams' && ctx.workloadTrust?.workloadAudience) {
+      router.use('/workload/api-upstreams', gateFor(id), h.workload);
+    }
   };
   for (const id of ids()) route(id);
   return router;

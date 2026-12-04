@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "base": "77b3d23704b7c15bd293202a0411176681ab4875",
+  "capabilities": [
+    {
+      "id": "witnessed-connect-workload",
+      "status": "Integration Verified",
+      "source": ["src/runtime/execution.ts", "src/security/workload-proof.ts", "src/features/api-upstreams.ts"],
+      "entry": "/api/v1/workload/api-upstreams",
+      "protocol": "Connect JSON/HTTP loopback",
+      "boundary": "Local workload authentication, exact operation and destination, independently witnessed current key",
+      "configuration": "runtimeTrust settings with workloadIdentity and loopback-only apiUpstreams",
+      "provider": "Node native ML-DSA-65 + Ed25519",
+      "test": "test/workload-connect-ix.test.ts",
+      "limitations": ["Experimental", "Loopback/POSIX/local nonce store", "No queue, stream, federation or online audit"]
+    },
+    { "id": "live-audit-v2", "status": "Planned" },
+    { "id": "remote-workload-admission", "status": "Planned" },
+    { "id": "workload-automatic-key-rotation", "status": "Planned" },
+    { "id": "trust-history-pagination", "status": "Planned" }
+  ]
+}

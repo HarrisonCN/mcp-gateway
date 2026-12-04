@@ -117,6 +117,8 @@ Phase VIII.1 adds opt-in runtime checks for directly authenticated REST and MCP 
 
 R1.1 extracts a shared final dispatch boundary and adds a runnable non-MCP example. [Architecture and limits](docs/architecture/runtime-execution-r1.md)
 
+The experimental R1.2 loopback Connect workload path uses two real signatures and live witnessed key status. [Scope and provisioning](docs/architecture/universal-runtime-r1-2.md)
+
 [Phase II design and limits](docs/v18/security-trust-phase2.md) · [PQ TLS configuration](docs/guides/pq-tls.md) ·
 [PQ identity](docs/guides/pq-identity.md) · [Threat model](docs/security/threat-model.md)
 
