@@ -6,6 +6,9 @@ import { describe, expect, it } from 'vitest';
 import { loadSqlite } from '../src/monitor/audit.js';
 import { entryHash, verifyExecutionEntries } from '../src/security/workload-execution-ledger.js';
 import { checkpointDigest, signCheckpointV2 } from '../src/security/audit-checkpoints.js';
+import { initializeExecutionWitness, witnessExecutionCheckpoint } from '../src/security/execution-witness.js';
+import { normalizeTrustSnapshot } from '../src/security/trust-store.js';
+import { hash } from '../src/security/witness-v2.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { workloadOperationKey, WorkloadExecutionJournal } from '../src/security/workload-execution-journal.js';
 
@@ -114,7 +117,7 @@ describe.skipIf(process.platform === 'win32')('local workload execution evidence
       const historical = initial.begin(owner);
       const sqlite = loadSqlite()!;
       const db = new sqlite.DatabaseSync(path);
-      try { db.exec('DROP TABLE workload_admission'); } finally { db.close(); }
+      try { db.exec('DROP TABLE workload_admission; DROP TABLE workload_audit_anchor'); } finally { db.close(); }
       expect(new WorkloadExecutionJournal(path, true).exportLocal().entries[0]?.payload.format).toBe(1);
       const first = new WorkloadExecutionJournal(path, false, stream);
       expect(first.lookup(historical.executionId, owner)).toMatchObject({ dispatch: 'no-boundary-recorded', evidence: 'incomplete' });
@@ -135,6 +138,46 @@ describe.skipIf(process.platform === 'win32')('local workload execution evidence
       const damaged = new sqlite.DatabaseSync(path);
       try { damaged.prepare('DELETE FROM workload_admission').run(); } finally { damaged.close(); }
       expect(() => new WorkloadExecutionJournal(path, false, stream)).toThrow('Execution admission index mismatch');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('reserves evidence for unfinished executions across reopen and rechecks the budget against the installed anchor', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'workload-reserve-'));
+    const path = join(dir, 'journal.db');
+    try {
+      const first = new WorkloadExecutionJournal(path);
+      const signer = hybridKeygen('ml-dsa-65', 'native'), witness = hybridKeygen('ml-dsa-65', 'native'), now = Date.now();
+      const scope = { stream: first.stream, instance: first.stream, tenant: null, domain: 'domain', subject: 'journal-signer' };
+      const snapshot = normalizeTrustSnapshot({ format: 1, revision: 1, keys: [{ ...scope, stream: undefined, instance: undefined,
+        purpose: 'audit-signer', keyId: 'audit', keyVersion: 1, publicKey: signer.publicKey, status: 'active',
+        validFrom: now - 60_000, validUntil: now + 60_000, statusChangedAt: now - 60_000, issuer: 'local', source: 'local', policyVersion: 1 }]
+        .map(({ stream: _s, instance: _i, ...record }) => record) });
+      const roots = { witnessId: 'witness', scope, signerTrustDigest: hash(snapshot), publicKey: witness.publicKey };
+      const independent = { roots, db: join(dir, 'witness.sqlite'), auditSnapshot: snapshot };
+      initializeExecutionWitness(independent);
+      const intent = { protocol: 'connect' as const, generation: 1, revision: 1, domain: 'domain', subject: 'subject',
+        workload: 'test', tenant: 'tenant', operation: 'local.lookup' };
+      const completed = first.begin(intent);
+      first.dispatchBoundary(completed);
+      first.finish(completed, 'upstream-response-observed', true);
+      const sign = ({ sequence, digest, previous }: { sequence: number; digest: string; previous: string | null }) =>
+        signCheckpointV2({ ...scope, format: 2, sequence, head: digest, previous, keyId: 'audit',
+          keyVersion: 1, algorithm: 'ml-dsa-65', issuedAt: Date.now() }, signer.privateKey, 'native');
+      first.checkpoint(sign);
+      const genesis = witnessExecutionCheckpoint(independent, first.auditState().pendingCheckpoint, witness.privateKey);
+      first.installWitnessReceipt(genesis);
+      first.installWitnessReceipt(genesis); // exact durable retry
+      const budget = { receiptSequence: 3, receiptDigest: hash(genesis), maxUnanchoredEvents: 5, maxUnsignedEvents: 5,
+        maxUnanchoredAgeMs: 2000, maxUnsignedAgeMs: 2000 };
+      expect(() => first.begin(intent, { ...budget, receiptDigest: 'a'.repeat(64) })).toThrow('not installed');
+      const pending = first.begin(intent, budget);
+      first.dispatchBoundary(pending);
+      const restarted = new WorkloadExecutionJournal(path);
+      expect(restarted.auditState()).toMatchObject({ sequence: 5, receipt: genesis });
+      expect(() => restarted.begin(intent, budget)).toThrow('tail budget exhausted');
+      expect(() => restarted.recheckAuditTail({ ...budget, maxUnanchoredEvents: 1 })).toThrow('tail budget exhausted');
+      expect(() => restarted.recheckAuditTail(budget)).not.toThrow();
+      expect(restarted.lookup(pending.executionId, intent)).toMatchObject({ evidence: 'incomplete', retryable: false });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

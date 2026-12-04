@@ -20,3 +20,35 @@ The verifier refuses success if the independently authenticated current checkpoi
 
 
 For a commissioned Gateway, set `workloadEvidenceStream` to the independently pinned stream UUID and add `workloadAuditContinuity: {readerFile, retainedReceiptFile?}` to its protected Runtime Trust settings. The optional receipt file must contain the independently retained receipt itself, not the CLI response wrapper. This starts only if the independent head is reachable, authentic and present in the verified local chain. Commission after submitting the first legitimate checkpoint; do not remove the setting or reset the pin on a mismatch. This is a startup admission check, not an operating-time guarantee for witness outages or a dynamically refreshed signer policy.
+
+## Continuous execution witness (experimental)
+
+The #311 settings without `continuous` retain their original startup-only behavior. For strictly enforced, opt-in continuous assurance, deploy the witness with its own Authority/Trust Witness read credentials, SQLite continuity floor, and protected runtime settings (`auditWitnessOnly: true`, `bindings: []`, plus `roots`, `authority`, `witness`, `floorDb`, `initialPin`, and `maxAgeMs`). Use the existing trust initialization command to create this floor; it does not take a Gateway or workload signing key. The execution witness still pins the original signer snapshot and signing keys, but the dynamic provider does not use that snapshot to authorize a new decision. Its service configuration adds `auditSignerRuntimeSettingsFile` and `auditSignerAuthorityDigest`. The latter is the SHA-256 digest of canonical JSON for `{roots, initial: initialPin, role: "audit-witness"}` using the independently provisioned audit-witness replica configuration. Reader and writer configurations must pin that value as `signerAuthorityDigest` and use distinct credentials.
+
+The witness verifies the current hybrid signature and the live audit signer's purpose, scope, validity and key eligibility before committing a V2 receipt. It includes the observed trust revision and receipt digest in the independently signed V2 format. A revoked, expired, wrong-purpose or unobservable signer cannot earn a new receipt. Already committed receipts, including V1 receipts, are historical evidence; an exact old submission does not become a new approval. Startup and reads replay the bounded receipt chain and verify each signature and exact predecessor. Clients carrying a retained receipt verify the complete bounded suffix up to a nonce-bound current head; a higher sequence alone is not evidence of ancestry.
+
+Commission the stream with a real V2 witness receipt for its first committed checkpoint, then configure the Gateway's existing protected replica settings. The controller adopts an exact first receipt or exact next receipt after a locally installed predecessor. It does not skip to a later checkpoint when the local predecessor is absent.
+
+Example fragment (not a complete replica file):
+
+```json
+{
+  "workloadAuditContinuity": {
+    "readerFile": "/private/audit-reader.json",
+    "continuous": {
+      "writerFile": "/private/audit-writer.json",
+      "refreshMs": 1000,
+      "leaseMs": 4000,
+      "maxUnanchoredEvents": 96,
+      "maxUnsignedEvents": 48,
+      "maxUnanchoredAgeMs": 30000,
+      "maxUnsignedAgeMs": 15000,
+      "signAfterMs": 3000
+    }
+  }
+}
+```
+
+This mode needs an independent stream pin, a local execution evidence file, and an eligible configured audit signing key. One worker signs periodically for low-frequency calls and submits already-committed checkpoints in order; the Gateway installs the original receipt only after independent read-back matches. A short monotonic witness lease and atomically reserved intent, dispatch and outcome counts enforce admission at final Connect/GraphQL dispatch. A refresh error, expired evidence or exceeded tail budget denies new protected work rather than silently reverting to startup-only behavior. Disconnection does not withdraw a dispatched operation. An incomplete intent continues to reserve capacity after restart; retention and manual recovery cannot be used to retry an unknown external side effect. Graceful shutdown stops admission first and only attempts a bounded best-effort publication of existing evidence.
+
+The 256-decision Witness and local-ledger bounds remain. The service does not provide archives, online trust-root rollover, distributed deduplication, or a completeness claim. Co-rollback of all independent anchors and databases remains outside the guarantee. Readiness metrics distinguish fresh observation and persisted coverage; liveness is not a permission to dispatch.

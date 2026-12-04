@@ -4,6 +4,8 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { loadSqlite } from '../src/monitor/audit.js';
+import { fetchExecutionWitnessHead, submitExecutionWitnessCheckpointObject } from '../src/security/execution-witness-service.js';
 import { checkpointDigest, signCheckpointV2 } from '../src/security/audit-checkpoints.js';
 import { verifyExecutionWitnessHead, verifyExecutionWitnessReceipt } from '../src/security/execution-witness.js';
 import { hybridKeygen } from '../src/security/pq.js';
@@ -83,14 +85,32 @@ describe.skipIf(process.platform === 'win32')('independent TLS execution witness
       const b = verifyExecutionWitnessReceipt(arrived.value, roots);
       expect(b.payload).toMatchObject({ sequence: 5, previousReceiptDigest: hash(a) });
 
+      const third = checkpoint(7, b.payload.checkpointDigest, 'd');
+      const c = await submitExecutionWitnessCheckpointObject(writerConfig, third);
+      expect(c.payload).toMatchObject({ sequence: 7, previousReceiptDigest: hash(b) });
+      // An exact historical retry returns the original receipt even after the head advances.
+      expect(await submitExecutionWitnessCheckpointObject(writerConfig, first)).toEqual(a);
+
       await stop(child!);
       await start();
-      const readHead = await trustRequest(endpoint, '/v1/head', 16384, { nonce });
-      expect(verifyExecutionWitnessHead(readHead, roots, nonce, a)).toEqual(b);
-      expect(() => verifyExecutionWitnessHead(readHead, roots, randomBytes(32).toString('base64url'))).toThrow();
+      const readHead = await trustRequest(endpoint, '/v1/head', 16384, { nonce, floor: { sequence: a.payload.sequence, digest: hash(a) } });
+      expect(readHead).toMatchObject({ ancestry: [b] });
+      expect(verifyExecutionWitnessHead(readHead, roots, nonce, a)).toEqual(c);
+      expect(() => verifyExecutionWitnessHead(readHead, roots, randomBytes(32).toString('base64url'), a)).toThrow();
+      expect(() => verifyExecutionWitnessHead({ ...(readHead as object), ancestry: [] }, roots, nonce, a)).toThrow(/continuity/);
+      expect(await fetchExecutionWitnessHead(readerConfig, a)).toEqual(c);
+      expect(await fetchExecutionWitnessHead(readerConfig, c)).toEqual(c);
+      await trustRequest(endpoint, '/v1/head', 16384, { nonce, floor: { sequence: a.payload.sequence, digest: '0'.repeat(64) } }, 409);
       expect(cli('pq', 'execution-witness', 'status', readerConfig, '--json')).toMatchObject({
-        ok: true, witnessId: roots.witnessId, sequence: 5, checkpointDigest: b.payload.checkpointDigest, completeness: 'unknown',
+        ok: true, witnessId: roots.witnessId, sequence: 7, checkpointDigest: c.payload.checkpointDigest, completeness: 'unknown',
       });
+
+      // The final receipt still has a valid signature. Startup must examine the intervening restored rows too.
+      await stop(child!);
+      const restored = new (loadSqlite()!.DatabaseSync)(db);
+      try { restored.exec('UPDATE decisions SET evidence = (SELECT evidence FROM decisions WHERE idx = 1) WHERE idx = 2'); }
+      finally { restored.close(); }
+      await expect(start()).rejects.toThrow();
     } finally { if (child) await stop(child); rmSync(dir, { recursive: true, force: true }); }
   }, 30_000);
 });

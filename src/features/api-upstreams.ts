@@ -4,7 +4,7 @@ import { evaluatePolicy } from '../policy/tool-policy.js';
 import { hash } from '../security/witness-v2.js';
 import { ExecutionScheduler } from '../runtime/execution-scheduler.js';
 import { challengeInput, statusArguments, statusChallengeInput, workloadArgumentsDigest, workloadCall, workloadOperationRequest, WorkloadProofs } from '../security/workload-proof.js';
-import { workloadOperationKey, type WorkloadExecutionJournal } from '../security/workload-execution-journal.js';
+import { WorkloadAuditAdmissionRefused, workloadOperationKey, type WorkloadExecutionJournal } from '../security/workload-execution-journal.js';
 import type { WorkloadBinding } from '../security/runtime-trust.js';
 import type { FeatureContext } from '../gateway/features.js';
 import type { Router } from 'express';
@@ -293,6 +293,7 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     let applicationFailure = false;
     const admission: { result?: Exclude<ReturnType<WorkloadExecutionJournal['admit']>, { state: 'new' }> } = {};
     let evidenceUnavailable = false;
+    let auditUnavailable = false;
     try {
       const result = await scheduler.run(binding.tenant, until, controller.signal, () =>
         invokeApiUpstream(cfg, challenge.operation, params, network.fetch, (registered, encoded) => {
@@ -308,23 +309,35 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
           if (!permit.consume(actual, controller.signal)) return 'workload-not-authorized';
           if (!journal) return challenge.format === 4 ? 'workload-not-authorized' : undefined;
           try {
+            const reservation = ctx.workloadAudit?.reserve();
+            if (ctx.workloadAudit && !reservation) throw new WorkloadAuditAdmissionRefused('Independent audit lease is unavailable');
             const { revision } = trust.status();
             if (!revision) return 'workload-not-authorized';
             const evidenceIntent = { protocol: registered.protocol, generation, revision, workload: binding.id,
               domain: challenge.domain, tenant: binding.tenant, subject: binding.subject, operation: challenge.operation };
             if (challenge.format === 4) {
               const result = journal.admit(evidenceIntent, { key: workloadOperationKey(evidenceIntent, challenge.operationId),
-                request: workloadOperationRequest(challenge) });
+                request: workloadOperationRequest(challenge) }, reservation);
               if (result.state !== 'new') {
                 admission.result = result;
                 return 'workload-admission-already-recorded';
               }
               intent = result.handle;
-            } else intent = journal.begin(evidenceIntent);
+            } else intent = journal.begin(evidenceIntent, reservation);
             journal.dispatchBoundary(intent);
-          } catch {
+            if (ctx.workloadAudit) {
+              const finalAudit = ctx.workloadAudit.reserve();
+              if (!finalAudit) throw new WorkloadAuditAdmissionRefused('Independent audit lease expired before dispatch');
+              journal.recheckAuditTail(finalAudit);
+            }
+          } catch (error) {
+            if (error instanceof WorkloadAuditAdmissionRefused) { auditUnavailable = true; return 'workload-audit-ineligible'; }
             evidenceUnavailable = true;
             return 'workload-evidence-unavailable';
+          }
+          if (ctx.workloadAudit && !ctx.workloadAudit.reserve()) {
+            auditUnavailable = true;
+            return 'workload-audit-ineligible';
           }
           // Synchronous persistence can cross a security deadline. Re-check the live policy before sending bytes.
           return !controller.signal.aborted && permitted() ? undefined : 'workload-not-authorized';
@@ -357,6 +370,9 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
       }
       if (intent) res.set('Sigilrail-Execution-Id', intent.executionId);
       const evidence = { executionId: intent?.executionId, state, retryable: false };
+      if (auditUnavailable && !evidenceUnavailable) return void res.status(503).json({
+        error: 'workload-audit-ineligible', ...evidence, externalOutcome: 'not-dispatched',
+      });
       if (evidenceUnavailable) return void res.status(503).json({
         error: attempted ? 'workload-evidence-commit-failed' : 'workload-intent-unavailable',
         ...evidence, evidence: 'incomplete', externalOutcome: attempted ? 'unknown' : 'not-dispatched',

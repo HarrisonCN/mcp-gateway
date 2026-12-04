@@ -145,6 +145,7 @@ export class Gateway {
   private ipFilter?: express.RequestHandler;
   private jsonParser: express.RequestHandler;
   /** 5.2: cleanups registered by feature modules. */
+  private stopWorkloadAudit?: () => Promise<void>;
   private readonly featureStops: Array<() => void | Promise<void>> = [];
   /** 10.9: feature router (mounts modules that become active on reload). */
   private featureRouter?: FeatureRouter;
@@ -289,7 +290,10 @@ export class Gateway {
   readonly instanceScope = new InstanceScope();
 
   async start(): Promise<void> {
-    return runInScope(this.instanceScope, () => this.startInScope());
+    return runInScope(this.instanceScope, () => this.startInScope().catch(async error => {
+      await this.stopWorkloadAudit?.();
+      throw error;
+    }));
   }
 
   private async startInScope(): Promise<void> {
@@ -310,19 +314,57 @@ export class Gateway {
     const workloadEvidence = evidenceFile
       ? new (await import('../security/workload-execution-journal.js')).WorkloadExecutionJournal(evidenceFile, false, runtimeTrust?.workloadEvidenceStream) : undefined;
     const continuity = runtimeTrust?.workloadAuditContinuity();
+    let acceptingAudit = true;
+    let auditTick: NodeJS.Timeout | undefined;
+    let auditController: import('../security/workload-audit-controller.js').WorkloadAuditController | undefined;
     if (continuity) {
       // Commission only after independently anchoring a real checkpoint. Bind to the actual verified local prefix
       // before resources are opened or any protected route is exposed.
       if (!workloadEvidence) throw new Error('Audit continuity requires local execution evidence');
       try {
-        const { checkExecutionWitnessCoverage } = await import('../security/execution-witness-service.js');
+        const { checkExecutionWitnessCoverage, fetchExecutionWitnessHead, submitExecutionWitnessCheckpointObject } =
+          await import('../security/execution-witness-service.js');
         const { protectedText } = await import('../security/trust-service-io.js');
         const floor = continuity.retainedReceiptFile ? JSON.parse(protectedText(continuity.retainedReceiptFile, 8192, false)) : undefined;
-        await checkExecutionWitnessCoverage(continuity.readerFile, workloadEvidence.exportLocal().checkpoints, floor);
+        const startupHead = await checkExecutionWitnessCoverage(continuity.readerFile, workloadEvidence.exportLocal().checkpoints, floor);
+        if (continuity.continuous) {
+          if (startupHead.payload.format !== 2) throw new Error('Continuous audit requires a live-signer witness receipt');
+          const { WorkloadAuditController } = await import('../security/workload-audit-controller.js');
+          const c = continuity.continuous;
+          auditController = new WorkloadAuditController(workloadEvidence, {
+            read: previous => fetchExecutionWitnessHead(continuity.readerFile,
+              previous && previous.payload.sequence >= startupHead.payload.sequence ? previous : startupHead),
+            submit: checkpoint => submitExecutionWitnessCheckpointObject(c.writerFile, checkpoint),
+          }, c);
+          if (!await auditController.start()) throw new Error('Continuous audit cannot install the commissioned head');
+        }
       } catch {
+        await auditController?.stop();
         throw new Error('Independent audit continuity check failed before Gateway startup');
       }
     }
+    const auditConfig = continuity?.continuous;
+    let stoppingAudit: Promise<void> | undefined;
+    if (auditController && auditConfig && workloadEvidence && runtimeTrust) {
+      this.stopWorkloadAudit = () => stoppingAudit ??= (async () => {
+        acceptingAudit = false;
+        clearInterval(auditTick);
+        // Best effort, before stopping the live signer, with admission already disabled.
+        if (auditTick) {
+          try {
+            workloadEvidence.checkpoint(head => runtimeTrust.signWorkloadCheckpoint(head), 0);
+            await auditController?.refresh();
+          } catch { /* Leave committed, unpublished evidence for recovery. */ }
+        }
+        await auditController?.stop();
+      })();
+    }
+    const workloadAudit = auditController && auditConfig ? { reserve: () => {
+      const lease = acceptingAudit ? auditController?.lease() : undefined;
+      return lease ? { receiptSequence: lease.sequence, receiptDigest: lease.receiptDigest,
+        maxUnanchoredEvents: auditConfig.maxUnanchoredEvents, maxUnanchoredAgeMs: auditConfig.maxUnanchoredAgeMs,
+        maxUnsignedEvents: auditConfig.maxUnsignedEvents, maxUnsignedAgeMs: auditConfig.maxUnsignedAgeMs } : undefined;
+    } } : undefined;
     this.started = true;
     logger.setLevel(this.config.logLevel ?? 'info');
     this.stateStore = this.options.stateStore ?? createStateStore(this.config.state, this.config.configDir ?? process.cwd());
@@ -344,6 +386,7 @@ export class Gateway {
     } catch (err) {
       this.started = false;
       if (!this.options.stateStore) await this.stateStore.close().catch(() => undefined);
+      await this.stopWorkloadAudit?.();
       throw err;
     }
     this.mtls.start();
@@ -371,10 +414,34 @@ export class Gateway {
         `mcp_gateway_runtime_trust_fresh ${Number(runtimeTrust.status().fresh)}`,
         `mcp_gateway_runtime_trust_revision ${runtimeTrust.status().revision}`,
       ] : []),
+      ...(auditController && workloadEvidence ? (() => {
+        const fresh = auditController.lease();
+        const lines = [`mcp_gateway_workload_audit_witness_fresh ${Number(Boolean(fresh))}`];
+        try {
+          const state = workloadEvidence.auditState();
+          const anchored = state.receipt?.payload.sequence ?? 0;
+          return [...lines, 'mcp_gateway_workload_audit_recording_available 1',
+            `mcp_gateway_workload_audit_recorded_sequence ${state.sequence}`,
+            `mcp_gateway_workload_audit_signed_sequence ${state.checkpointedThrough}`,
+            `mcp_gateway_workload_audit_anchored_sequence ${anchored}`,
+            `mcp_gateway_workload_audit_unanchored_events ${Math.max(0, state.sequence - anchored)}`,
+            `mcp_gateway_workload_audit_publication_pending ${Number(Boolean(state.pendingCheckpoint))}`];
+        } catch { return [...lines, 'mcp_gateway_workload_audit_recording_available 0']; }
+      })() : []),
     ]);
     // 14.8.0: the incident timeline listens from the start (restarts, config applies, revocations, circuits, regions)
     this.opsTimeline = new OpsTimeline(() => opsSettings(this.config).timelineBuffer);
     this.featureStops.push(() => this.opsTimeline?.stop());
+    if (auditController && auditConfig && workloadEvidence && runtimeTrust) {
+      const flush = () => {
+        try {
+          workloadEvidence.checkpoint(head => runtimeTrust.signWorkloadCheckpoint(head), auditConfig.signAfterMs);
+        } catch { /* Missing checkpoints cannot increase the signed or anchored coverage used by strict admission. */ }
+      };
+      auditTick = setInterval(flush, Math.min(1000, auditConfig.signAfterMs));
+      auditTick.unref();
+      this.featureStops.push(() => this.stopWorkloadAudit?.());
+    }
     if (runtimeTrust) this.featureStops.push(() => runtimeTrust.stop());
     if (runtimeTrust) runtimeTrust.start();
     this.invoker = new ToolInvoker({
@@ -660,7 +727,7 @@ export class Gateway {
         isOperator: (req) => this.router!.isOperator(req),
         context: {
           instanceScope: this.instanceScope,
-          workloadTrust: runtimeTrust, workloadEvidence,
+          workloadTrust: runtimeTrust, workloadEvidence, workloadAudit,
           config: () => this.config,
           upstreamTls: () => ({ manager: this.mtls, config: this.gens.current.config }),
           upstreamServers: () => this.registry.getAllServers(),
@@ -1139,6 +1206,7 @@ export class Gateway {
   }
 
   private async shutdownInternals(): Promise<void> {
+    await this.stopWorkloadAudit?.();
     this.telemetry.stop();
     this.invoker?.approvals.close();
     await this.plugins.close();

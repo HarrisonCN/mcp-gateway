@@ -119,7 +119,7 @@
     {
       "id": "independent-execution-audit-witness",
       "status": "Integration Verified",
-      "entry": "pq execution-witness and pq audit verify-workload; optional Gateway startup guard",
+      "entry": "pq execution-witness, pq audit verify-workload, and opt-in continuous Gateway audit",
       "source": [
         "src/security/execution-witness.ts",
         "src/security/execution-witness-service.ts",
@@ -131,8 +131,28 @@
         "test/workload-connect-ix.test.ts"
       ],
       "limitations": [
-        "Operator submission only; no continuous runtime witness-tail enforcement.",
-        "Witness storage must be independently controlled; no claim of external business effect, complete tail, live witness-side signer revocation, or production fitness."
+        "Requires protected POSIX state, independent witness roots, and explicit initial commissioning.",
+        "No archive, witness root rotation, completeness claim, or production fitness."
+      ]
+    },
+    {
+      "id": "continuous-workload-audit-admission",
+      "status": "Integration Verified",
+      "entry": "Opt-in workloadAuditContinuity.continuous for protected loopback Connect and selected GraphQL",
+      "source": [
+        "src/security/workload-audit-controller.ts",
+        "src/security/workload-execution-journal.ts",
+        "src/security/execution-witness-signer-trust.ts",
+        "src/features/api-upstreams.ts"
+      ],
+      "boundary": "Nonce-bound current witness lease, persistent verified receipt, transactional admission reserves evidence and rechecks before network dispatch",
+      "test": [
+        "test/continuous-execution-audit-xiv.test.ts",
+        "test/execution-witness-signer-trust-phase14.test.ts",
+        "test/workload-audit-controller-xiv.test.ts"
+      ],
+      "limitations": [
+        "Single Gateway and independently configured single POSIX witness. No silent downgrade, cross-Gateway exactly-once guarantee, archive or production qualification."
       ]
     }
   ]

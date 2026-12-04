@@ -6,6 +6,7 @@ import { loadSqlite } from '../monitor/audit.js';
 import { databasePath, requireRollbackJournal } from './durable-trust.js';
 import { signCheckpointV2 } from './audit-checkpoints.js';
 import { parseHybridPrivateKey } from './pq-documents.js';
+import { ed25519PublicKey, type HybridPublicKey } from './pq.js';
 import { freshnessLifetimeMs, verifyFreshness } from './trust-freshness.js';
 import { localEndpoint, protectedText, trustPath, trustRequest } from './trust-service-io.js';
 import { trustId, trustTime, trustVersion, type TrustSnapshot } from './trust-store.js';
@@ -14,6 +15,7 @@ import { MAX_PUBLICATION } from './witness-log.js';
 import { checkWitnessTransition, digestHex, hash, terminalPin, verifyPublication, witnessRoots, type Publication } from './witness-v2.js';
 
 type Reference = TrustSnapshot['keys'][number];
+type SignerSelector = { domain: string; tenant: string | null; subject: string; keyId: string; keyVersion: number };
 const binding = z.object({ client: trustId.refine(x => x.startsWith('key:')), tenant: trustId.nullable(),
   subject: trustId, keyId: trustId, keyVersion: trustVersion }).strict();
 const operationPart = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
@@ -37,11 +39,20 @@ const workload = z.union([
 ]);
 export type WorkloadBinding = Readonly<z.infer<typeof workload>>;
 const auditSigner = z.object({ subject: trustId, keyId: trustId, keyVersion: trustVersion, keyFile: trustPath }).strict();
-const auditContinuity = z.object({ readerFile: trustPath, retainedReceiptFile: trustPath.optional() }).strict();
+const continuousAudit = z.object({
+  writerFile: trustPath, refreshMs: z.number().int().min(500).max(4000), leaseMs: z.number().int().min(2000).max(5000),
+  maxUnanchoredEvents: z.number().int().min(3).max(512), maxUnsignedEvents: z.number().int().min(3).max(256),
+  maxUnanchoredAgeMs: z.number().int().min(3000).max(120_000),
+  maxUnsignedAgeMs: z.number().int().min(2000).max(90_000),
+  signAfterMs: z.number().int().min(500).max(60_000),
+}).strict().refine(c => c.leaseMs > c.refreshMs && c.maxUnsignedEvents <= c.maxUnanchoredEvents &&
+  c.signAfterMs < c.maxUnsignedAgeMs && c.maxUnsignedAgeMs < c.maxUnanchoredAgeMs);
+const auditContinuity = z.object({ readerFile: trustPath, retainedReceiptFile: trustPath.optional(),
+  continuous: continuousAudit.optional() }).strict();
 const settings = z.object({ roots: witnessRoots, authority: localEndpoint, witness: localEndpoint,
   floorDb: trustPath, initialPin: terminalPin, maxAgeMs: z.number().int().min(3000).max(freshnessLifetimeMs),
-  auditSigner: auditSigner.optional(), workloadEvidenceStream: executionUuid.optional(),
-  workloadAuditContinuity: auditContinuity.optional(), bindings: z.array(binding).max(256), workloadIdentity: z.object({ audience: trustId, bindings: z.array(workload).min(1).max(32) }).strict().optional() }).strict().superRefine((s, ctx) => {
+  auditWitnessOnly: z.literal(true).optional(), auditSigner: auditSigner.optional(), workloadEvidenceStream: executionUuid.optional(),
+  workloadAuditContinuity: auditContinuity.optional(), bindings: z.array(binding).max(256).default([]), workloadIdentity: z.object({ audience: trustId, bindings: z.array(workload).min(1).max(32) }).strict().optional() }).strict().superRefine((s, ctx) => {
   const workloads = s.workloadIdentity?.bindings ?? [];
   const tenantByTarget = new Map<string, string>();
   let conflictingTarget = false;
@@ -50,7 +61,14 @@ const settings = z.object({ roots: witnessRoots, authority: localEndpoint, witne
     if (tenant !== undefined && tenant !== w.tenant) conflictingTarget = true;
     tenantByTarget.set(w.target, w.tenant);
   }
-  if ((s.workloadAuditContinuity && !s.workloadEvidenceStream) || ((s.auditSigner || s.workloadEvidenceStream) && !s.workloadIdentity) || conflictingTarget || (!s.bindings.length && !workloads.length) || new Set(workloads.map(w => w.id)).size !== workloads.length ||
+  const invalidRole = s.auditWitnessOnly
+    ? Boolean(s.bindings.length || workloads.length || s.auditSigner || s.workloadEvidenceStream || s.workloadIdentity || s.workloadAuditContinuity)
+    : Boolean(!s.bindings.length && !workloads.length);
+  if (invalidRole || (s.workloadAuditContinuity?.continuous && (!s.auditSigner ||
+    s.workloadAuditContinuity.continuous.writerFile === s.workloadAuditContinuity.readerFile)) ||
+    (s.workloadAuditContinuity && !s.workloadEvidenceStream) ||
+    ((s.auditSigner || s.workloadEvidenceStream) && !s.workloadIdentity) ||
+    conflictingTarget || new Set(workloads.map(w => w.id)).size !== workloads.length ||
       s.initialPin.revision < s.roots.terminal.revision || s.authority.port === s.witness.port ||
       new Set(s.bindings.map(b => JSON.stringify([b.client, b.tenant]))).size !== s.bindings.length) {
     ctx.addIssue({ code: 'custom', message: 'Invalid replica endpoints, bootstrap revision, or duplicate bindings' });
@@ -62,6 +80,9 @@ const ddl = 'CREATE TABLE trust_floor (id INTEGER PRIMARY KEY CHECK(id=1), roots
 const skewMs = 1000;
 const maxHistoryTransitions = 4;
 const readSettings = (file: string): Settings => settings.parse(JSON.parse(protectedText(file, 65536, true)));
+const runtimeRootPin = (cfg: Settings) => hash({ roots: cfg.roots, initial: cfg.initialPin,
+  ...(cfg.auditWitnessOnly ? { role: 'audit-witness' } : {}),
+});
 
 function withFloor<T>(cfg: Settings, create: boolean, op: (row: z.infer<typeof checkpoint>, save: (pin: z.infer<typeof checkpoint>) => void) => T): T {
   const sqlite = loadSqlite();
@@ -72,7 +93,7 @@ function withFloor<T>(cfg: Settings, create: boolean, op: (row: z.infer<typeof c
   try {
     requireRollbackJournal(db);
     db.exec('PRAGMA max_page_count = 256; PRAGMA trusted_schema = OFF; PRAGMA synchronous = FULL; BEGIN IMMEDIATE');
-    const rootPin = hash({ roots: cfg.roots, initial: cfg.initialPin });
+    const rootPin = runtimeRootPin(cfg);
     if (create) {
       db.exec(ddl);
       db.prepare('INSERT INTO trust_floor VALUES (1, ?, ?, ?, 0)').run(rootPin, cfg.initialPin.revision, cfg.initialPin.receiptDigest);
@@ -109,14 +130,15 @@ export class RuntimeTrust {
   readonly #clockMono = performance.now();
   readonly #auditKey?: ReturnType<typeof parseHybridPrivateKey>;
   readonly #workloads = new Map<string, WorkloadBinding>();
-  #lease?: { revision: number; end: number; keys: Map<string, Reference> };
+  #lease?: { revision: number; receiptDigest: string; end: number; keys: Map<string, Reference> };
   #loop?: NodeJS.Timeout;
   #stopped = true;
   #running?: Promise<void>;
   #delay = 1000;
   #lastRefreshFailed = false;
-  constructor(file: string) {
+  constructor(file: string, options: { auditWitnessOnly?: true } = {}) {
     this.#cfg = readSettings(file);
+    if (this.#cfg.auditWitnessOnly !== options.auditWitnessOnly) throw new Error('Runtime trust role mismatch');
     if (this.#cfg.auditSigner) {
       try {
         this.#auditKey = parseHybridPrivateKey(JSON.parse(protectedText(this.#cfg.auditSigner.keyFile, 16_384, true)), 'native');
@@ -170,6 +192,30 @@ export class RuntimeTrust {
     const k = this.#eligible('workload-identity', binding);
     return k?.publicKey.mldsa.alg === 'ml-dsa-65' ? structuredClone(k.publicKey) : undefined;
   }
+  /** Independently provisioned audit-witness read-only trust roots; never exposes a private key. */
+  auditWitnessTrustRoot(domain: string, independentWitness: HybridPublicKey): string {
+    if (!this.#cfg.auditWitnessOnly || domain !== this.#cfg.roots.domain || independentWitness.mldsa.alg !== 'ml-dsa-65') {
+      throw new Error('Invalid audit witness trust binding');
+    }
+    const witness = ed25519PublicKey(independentWitness.ed25519);
+    const roots = this.#cfg.roots;
+    if (witness.equals(ed25519PublicKey(roots.publicKey.ed25519)) ||
+        witness.equals(ed25519PublicKey(roots.authorityPublicKey)) || independentWitness.mldsa.pub === roots.publicKey.mldsa.pub) {
+      throw new Error('Audit witness key must be independent of runtime trust custodians');
+    }
+    return runtimeRootPin(this.#cfg);
+  }
+
+  /** Lookup a scoped, active audit signer only from a freshly witnessed head, not a continuity cursor. */
+  auditWitnessCurrentSigner(binding: SignerSelector) {
+    if (!this.#cfg.auditWitnessOnly || binding.domain !== this.#cfg.roots.domain) return undefined;
+    const lease = this.#fresh(Date.now(), performance.now());
+    const key = this.#eligible('audit-signer', binding);
+    return lease && key?.publicKey.mldsa.alg === 'ml-dsa-65' ? {
+      key: structuredClone(key), revision: lease.revision, receiptDigest: lease.receiptDigest,
+    } : undefined;
+  }
+
   signWorkloadCheckpoint(head: { stream: string; sequence: number; digest: string; previous: string | null }) {
     const signer = this.#cfg.auditSigner, keys = this.#auditKey;
     if (!signer || !keys) return undefined;
@@ -263,6 +309,6 @@ export class RuntimeTrust {
       }
     }
     persist({ ...publication, observed: observed.observed });
-    this.#lease = { revision: publication.revision, end, keys };
+    this.#lease = { revision: publication.revision, receiptDigest: publication.receiptDigest, end, keys };
   }
 }
