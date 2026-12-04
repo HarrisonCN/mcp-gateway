@@ -14,6 +14,7 @@ import { cli, localCert, port, seal, sha, stop } from './helpers/witness-deploym
 describe.skipIf(process.platform === 'win32')('Phase XV one-shot execution admission witness', () => {
   it.each(['subprocess', 'in-process'] as const)('only activates one request and retains signed history across %s restart', async mode => {
     const dir = mkdtempSync(join(realpathSync(tmpdir()), 'admission-witness-'));
+    const recoveryRoot = mkdtempSync(join(realpathSync(tmpdir()), 'admission-recovery-'));
     let child: ChildProcess | undefined;
     let service: Awaited<ReturnType<typeof startExecutionAdmissionService>> | undefined;
     async function shutdown() {
@@ -39,9 +40,10 @@ describe.skipIf(process.platform === 'win32')('Phase XV one-shot execution admis
       const base = { stream, tenant: 'tenant', domain: 'workload', subject: 'caller', workload: 'operation',
         operation: 'inventory.lookup' };
       const scope = { ...base, protocol: 'connect' as const };
-      seal(serviceFile, { port: servicePort, tls, db, signingKeyFile: signFile, witnessId: root.witnessId, stream,
+      const provisioning = { port: servicePort, tls, db, signingKeyFile: signFile, witnessId: root.witnessId, stream,
         witnessKeyDigest: hash(key.publicKey), scopes: [scope],
-        claimTokenSha256: sha(claimToken), readTokenSha256: sha(readToken) });
+        claimTokenSha256: sha(claimToken), readTokenSha256: sha(readToken) };
+      seal(serviceFile, provisioning);
       if (mode === 'subprocess') expect(cli('pq', 'execution-admission', 'init', serviceFile, '--json')).toEqual({ ok: true });
       else initExecutionAdmissionService(serviceFile);
 
@@ -83,7 +85,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV one-shot execution admis
           .toMatchObject({ ok: true, sequence: 1, receiptDigest: floor.digest });
       } else {
         expect(inspectExecutionAdmissionFiles(db, readConfig, scopesFile))
-          .toEqual({ stream, sequence: 1, receiptDigest: floor.digest });
+          .toMatchObject({ stream, sequence: 1, receiptDigest: floor.digest, independentFloor: 'not-provided' });
         const writer = executionAdmissionClientRoots(claimConfig), reader = executionAdmissionClientRoots(readConfig);
         const pinned = bindExecutionAdmissionClients(writer, reader);
         writer.roots.witnessId = reader.roots.witnessId = 'different-root';
@@ -117,9 +119,48 @@ describe.skipIf(process.platform === 'win32')('Phase XV one-shot execution admis
 
       // The independent witness's database itself was rolled back to the first signed receipt. A caller
       // retaining the newer floor may not claim again or receive a false authenticated "unknown".
-      await shutdown(); copyFileSync(snapshot, db); await start();
+      await shutdown();
+      const current = join(dir, 'current.db'); copyFileSync(db, current);
+      copyFileSync(snapshot, db);
+      await start();
       await expect(claimExecutionAdmission(claimConfig, lost, latest)).rejects.toThrow();
       await expect(lookupExecutionAdmission(readConfig, owner, latest)).rejects.toThrow();
-    } finally { await shutdown(); rmSync(dir, { recursive: true, force: true }); }
+      if (mode === 'in-process') {
+        // Retain the receipt under a separate recovery path. Even a fresh client with no floor
+        // cannot use the older database after the operator qualifies this service generation.
+        const retainedReceiptFile = join(recoveryRoot, 'retained-receipt.json');
+        seal(retainedReceiptFile, second);
+        await shutdown();
+        seal(serviceFile, { ...provisioning, retainedReceiptFile });
+        expect(() => inspectExecutionAdmissionFiles(db, readConfig, scopesFile, retainedReceiptFile))
+          .toThrow('below retained floor');
+        await expect(startExecutionAdmissionService(serviceFile)).rejects.toThrow('below retained floor');
+        expect(() => initExecutionAdmissionService(serviceFile)).toThrow('Cannot initialize a store with retained admission history');
+
+        copyFileSync(current, db);
+        const firstReceiptFile = join(recoveryRoot, 'first-receipt.json');
+        seal(firstReceiptFile, first);
+        expect(cli('pq', 'execution-admission', 'inspect-archive', current, readConfig, scopesFile,
+          '--retained-receipt', retainedReceiptFile, '--expected-sequence', '2', '--json'))
+          .toMatchObject({ ok: true, status: 'VerifiedExactFloor', sequence: 2, completeness: 'unknown',
+            liveWritableStateCompared: false, receiptDigest: latest.digest });
+        expect(inspectExecutionAdmissionFiles(db, readConfig, scopesFile, firstReceiptFile))
+          .toMatchObject({ sequence: 2, independentFloor: 'matched' });
+        await start();
+        expect(await lookupExecutionAdmission(readConfig, owner)).toEqual(first);
+        expect(await claimExecutionAdmission(claimConfig, lost)).toEqual({ receipt: second, disposition: 'historical' });
+
+        // An offline replacement after commissioning must also fail the signed floor check for
+        // both reads and writes, rather than returning absence or activation.
+        copyFileSync(snapshot, db);
+        await expect(lookupExecutionAdmission(readConfig, owner)).rejects.toThrow();
+        await expect(claimExecutionAdmission(claimConfig, lost)).rejects.toThrow();
+      }
+    } finally {
+      try { await shutdown(); } finally {
+        rmSync(dir, { recursive: true, force: true });
+        rmSync(recoveryRoot, { recursive: true, force: true });
+      }
+    }
   }, 30_000);
 });

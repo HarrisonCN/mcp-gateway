@@ -1088,11 +1088,44 @@ for (const [command, subcommand] of [
 }
 
 trustCommand(executionAdmissionCmd.command('inspect <database> <reader-profile> <scopes-file>'))
-  .action(async (db: string, reader: string, scopes: string) => {
+  .option('--retained-receipt <file>', 'An independently retained signed admission receipt')
+  .action(async (db: string, reader: string, scopes: string, options: { retainedReceipt?: string }) => {
+    const { ExecutionAdmissionFloorError } = await import('./security/execution-admission.js');
     try {
       const { inspectExecutionAdmissionFiles } = await import('./security/execution-admission-service.js');
-      console.log(JSON.stringify({ ok: true, ...inspectExecutionAdmissionFiles(db, reader, scopes) }));
-    } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionAdmissionUnavailable' })); process.exitCode = 1; }
+      console.log(JSON.stringify({ ok: true, ...inspectExecutionAdmissionFiles(db, reader, scopes, options.retainedReceipt) }));
+    } catch (error) {
+      const problem = error instanceof ExecutionAdmissionFloorError
+        ? error.reason === 'below-floor' ? 'AdmissionBelowRetainedFloor' : 'AdmissionRetainedHistoryMismatch'
+        : 'ExecutionAdmissionUnavailable';
+      console.error(JSON.stringify({ ok: false, problem, recoveryRequired: true }));
+      process.exitCode = 1;
+    }
+  });
+
+trustCommand(executionAdmissionCmd.command('inspect-archive <archive> <reader-profile> <scopes-file>'))
+  .description('Verify a detached V1 archive without activating it or comparing it to the live database')
+  .option('--retained-receipt <file>', 'An independently retained signed admission receipt')
+  .option('--expected-sequence <sequence>', 'Independently expected archive ending sequence')
+  .option('--sha256 <digest>', 'Independently expected SHA-256 of the archive file')
+  .action(async (archive: string, reader: string, scopes: string,
+    options: { retainedReceipt?: string; expectedSequence?: string; sha256?: string }) => {
+    try {
+      const { readExecutionAdmissionInspectionInputs, readRetainedExecutionAdmissionFloor } = await import('./security/execution-admission-service.js');
+      const { verifyExecutionAdmissionArchive } = await import('./security/execution-admission-archive.js');
+      if (options.expectedSequence !== undefined && !/^(?:0|[1-9][0-9]{0,2})$/.test(options.expectedSequence)) {
+        console.error(JSON.stringify({ ok: false, status: 'InvalidInput' }));
+        process.exitCode = 1;
+        return;
+      }
+      const inputs = readExecutionAdmissionInspectionInputs(reader, scopes);
+      const expectedFloor = options.retainedReceipt ? readRetainedExecutionAdmissionFloor(options.retainedReceipt, inputs.roots) : undefined;
+      const result = verifyExecutionAdmissionArchive({ db: archive, ...inputs }, { expectedFloor,
+        expectedSequence: options.expectedSequence === undefined ? undefined : Number(options.expectedSequence),
+        expectedArchiveDigest: options.sha256 });
+      console.log(JSON.stringify(result));
+      if (!result.ok) process.exitCode = 1;
+    } catch { console.error(JSON.stringify({ ok: false, status: 'ArchiveQualificationUnavailable' })); process.exitCode = 1; }
   });
 
 const auditCmd = pqCmd.command('audit').description('Offline post-quantum audit operations');

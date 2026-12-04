@@ -399,7 +399,7 @@ async function check(root: string, opts: { external?: boolean }) {
                 i = 2;
               }
             }
-            if (tokens[0] === 'pq' && ['authority', 'witness', 'audit'].includes(command) && tokens[2] && cli.has(tokens[2])) {
+            if (tokens[0] === 'pq' && ['authority', 'witness', 'audit', 'execution-admission'].includes(command) && tokens[2] && cli.has(tokens[2])) {
               command = tokens[2];
               i = 3;
             }

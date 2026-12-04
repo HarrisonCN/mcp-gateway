@@ -8,8 +8,8 @@ import { hybridSign, hybridVerify, type HybridPrivateKey, type HybridPublicKey }
 import { trustId, trustTime, trustVersion } from './trust-store.js';
 import { digestHex, hash } from './witness-v2.js';
 
-const MAX_ADMISSIONS = 512;
-const MAX_DB_BYTES = 8 * 1024 * 1024;
+export const MAX_ADMISSIONS = 512;
+export const MAX_DB_BYTES = 8 * 1024 * 1024;
 const MAX_FRESH_SKEW = 5_000;
 const DDL = `CREATE TABLE admissions (seq INTEGER PRIMARY KEY CHECK(seq BETWEEN 0 AND 512),
 operation_key TEXT NOT NULL UNIQUE CHECK(length(operation_key) IN (0,64)),
@@ -45,7 +45,7 @@ export type ExecutionAdmissionReceipt = z.infer<typeof receipt>;
 export type ExecutionAdmissionResult = { receipt: ExecutionAdmissionReceipt; disposition: 'new' | 'historical' };
 type Decision = { receipt: ExecutionAdmissionReceipt | null; disposition: 'new' | 'historical' | 'unknown' };
 export type ExecutionAdmissionRoots = { witnessId: string; stream: string; publicKey: HybridPublicKey };
-export type ExecutionAdmissionStore = { db: string; roots: ExecutionAdmissionRoots; scopes: readonly ExecutionAdmissionScope[] };
+export type ExecutionAdmissionStore = { db: string; roots: ExecutionAdmissionRoots; scopes: readonly ExecutionAdmissionScope[]; retainedFloor?: Readonly<ExecutionAdmissionFloor> };
 export class ExecutionAdmissionConflict extends Error {}
 const signedReceipt = (input: z.infer<typeof receiptBody>) => 'sigilrail-execution-admission-receipt:v1\n' + canonical(input);
 const signedResponse = (input: z.infer<typeof responseBody>) => 'sigilrail-execution-admission-response:v1\n' + canonical(input);
@@ -158,7 +158,21 @@ function decodeRow(row: Record<string, unknown> | undefined, cfg: ExecutionAdmis
   return r;
 }
 
+export class ExecutionAdmissionFloorError extends Error {
+  constructor(readonly reason: 'below-floor' | 'different-history') {
+    super(reason === 'below-floor' ? 'Admission history is below retained floor' : 'Admission retained floor does not match verified history');
+  }
+}
+
+function requireRetainedFloor(cfg: ExecutionAdmissionStore, latest: number, read: (seq: number) => ExecutionAdmissionReceipt) {
+  if (!cfg.retainedFloor) return;
+  const floor = executionAdmissionFloor.parse(cfg.retainedFloor);
+  if (latest < floor.sequence) throw new ExecutionAdmissionFloorError('below-floor');
+  if (executionAdmissionReceiptDigest(read(floor.sequence)) !== floor.digest) throw new ExecutionAdmissionFloorError('different-history');
+}
+
 export function initializeExecutionAdmission(cfg: ExecutionAdmissionStore) {
+  if (cfg.retainedFloor) throw new Error('Cannot initialize a store with retained admission history');
   const binding = storageRoot(cfg);
   const db = open(cfg.db, true);
   try {
@@ -169,12 +183,16 @@ export function initializeExecutionAdmission(cfg: ExecutionAdmissionStore) {
   } finally { db.close(); }
 }
 
-export function inspectExecutionAdmission(cfg: ExecutionAdmissionStore) {
+export function inspectExecutionAdmission(cfg: ExecutionAdmissionStore, expectedFloor?: ExecutionAdmissionFloor) {
+  if (expectedFloor && cfg.retainedFloor) throw new Error('Conflicting independent floor inputs');
+  if (expectedFloor) cfg = { ...cfg, retainedFloor: expectedFloor };
+
   const db = open(cfg.db, false, true);
   try {
     db.exec('BEGIN');
     const latest = countHead(db, cfg);
     let predecessor: ExecutionAdmissionReceipt | undefined;
+    let retainedReceipt: ExecutionAdmissionReceipt | undefined;
     const rows = db.prepare(`SELECT ${rowFields} FROM admissions WHERE seq > 0 ORDER BY seq LIMIT ?`).all(MAX_ADMISSIONS + 1);
     if (rows.length !== latest) throw new Error('Admission history is incomplete');
     for (const row of rows) {
@@ -183,7 +201,12 @@ export function inspectExecutionAdmission(cfg: ExecutionAdmissionStore) {
         r.payload.previousReceiptDigest !== (predecessor ? executionAdmissionReceiptDigest(predecessor) : null) ||
         r.payload.observedAt < (predecessor?.payload.observedAt ?? 0)) throw new Error('Broken admission receipt history');
       predecessor = r;
+      if (r.payload.sequence === cfg.retainedFloor?.sequence) retainedReceipt = r;
     }
+    requireRetainedFloor(cfg, latest, () => {
+      if (!retainedReceipt) throw new ExecutionAdmissionFloorError('different-history');
+      return retainedReceipt;
+    });
     db.exec('COMMIT');
     return { stream: cfg.roots.stream, sequence: latest, receiptDigest: predecessor ? executionAdmissionReceiptDigest(predecessor) : null };
   } finally { db.close(); }
@@ -201,6 +224,7 @@ export function executionAdmissionTransaction(cfg: ExecutionAdmissionStore, inpu
     db.exec(signingKey ? 'BEGIN IMMEDIATE' : 'BEGIN');
     const latest = countHead(db, cfg);
     const read = db.prepare(`SELECT ${rowFields} FROM admissions WHERE seq = ?`);
+    requireRetainedFloor(cfg, latest, seq => decodeRow(read.all(seq)[0], cfg));
     if (floor && (floor.sequence > latest ||
       executionAdmissionReceiptDigest(decodeRow(read.all(floor.sequence)[0], cfg)) !== floor.digest)) {
       throw new ExecutionAdmissionConflict('Retained admission receipt not found');

@@ -53,3 +53,25 @@ For a read-only backup inspection, run the command below in a private POSIX work
 ```bash
 sigilrail pq execution-admission inspect /private/admission-backup.sqlite /private/admission-reader.json /private/admission-scopes.json
 ```
+
+### Qualify a restore against a separately retained receipt
+
+An authorized operator can retain a complete, verified admission receipt separately from both database backup schedules. Supply that receipt as a protected JSON file using `--retained-receipt`. Inspection verifies its hybrid signature against the separately configured reader roots and confirms the **exact** receipt appears in the verified history. The supplied receipt may be an ancestor of the local head. A lower database returns `AdmissionBelowRetainedFloor`; a different receipt at the same sequence returns `AdmissionRetainedHistoryMismatch`. No option grants permission to replace a live database.
+
+```bash
+sigilrail pq execution-admission inspect /private/admission-backup.sqlite /private/admission-reader.json /private/admission-scopes.json --retained-receipt /protected-recovery/admission-receipt.json
+```
+
+For the service, opt into `retainedReceiptFile` on an already initialized stream. Provision the file through a recovery operator outside the Gateway and admission backup schedules; neither database is a trusted source for the expected file. The service refuses to initialize with a retained receipt, refuses to listen if the fully verified receipt history does not contain it, and checks the exact row under each claim and lookup transaction before making a decision. Changing the retained receipt requires a controlled restart. Keep the highest receipt independently observed; do not lower or remove a configured pin to restore availability.
+
+This is a fixed, operator-provisioned recovery floor, not an automatically advanced third-party transparency log. Admissions newer than the retained receipt can still be lost if all newer evidence rolls back. Independent retention depends on the operator's recovery location and access boundaries; a file next to the database or in the same backup catalog is not sufficient. Restore eligibility is not decided by this receipt alone. Continue to verify operational authorization and reconcile any uncertain side effects. This V1 mode still refuses new admissions beyond 512; no archive is writable history.
+
+### Verify detached V1 backup bytes
+
+`inspect-archive` is for a **quiescent, detached copy** in a private local POSIX directory, never for a running SQLite database. It rejects SQLite sidecars and captures at most 8 MiB through a protected descriptor. It hashes and verifies the same captured bytes through a private scratch copy, checks the exact SQLite schema and signed receipt chain, and removes the scratch copy. The source is not opened by SQLite or modified. If you have an independently expected endpoint or file hash, supply them rather than trusting a copy's self-reported metadata.
+
+```bash
+sigilrail pq execution-admission inspect-archive /private/admission-backup.sqlite /private/admission-reader.json /private/admission-scopes.json --retained-receipt /protected-recovery/admission-receipt.json --expected-sequence 512
+```
+
+A successful result states whether the supplied floor is exact or an ancestor. It always says overall completeness is unknown and does not determine whether the artifact matches live state or is safe to activate. A temporary I/O failure, unavailable history, wrong digest, or missing floor must not be interpreted as a previously unseen operation. No command archives a live stream, rotates it, reinitializes history or deletes stored operations.

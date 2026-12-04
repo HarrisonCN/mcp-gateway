@@ -175,6 +175,25 @@
       ]
     },
     {
+      "id": "admission-v1-recovery-floor",
+      "status": "Integration Verified",
+      "entry": "Separate Admission Service generation and read-only execution-admission inspect / inspect-archive",
+      "source": [
+        "src/security/execution-admission.ts",
+        "src/security/execution-admission-service.ts",
+        "src/security/execution-admission-archive.ts"
+      ],
+      "boundary": "Verify the exact independently retained signed receipt under full V1 replay and pin its inclusion on live claims and lookups; hash the detached bytes replayed in a private copy",
+      "test": [
+        "test/execution-admission-xv.test.ts",
+        "test/execution-admission-archive-xvi.test.ts",
+        "test/execution-admission-capacity-xvi.test.ts"
+      ],
+      "limitations": [
+        "Operator-provisioned fixed floor; independence depends on custody and freshness. No automated floor advancement, archive activation, segmentation, restore authorization, or equality with live state. V1 limits remain 512 receipts and 8 MiB."
+      ]
+    },
+    {
       "id": "strict-witnessed-protocol-outcomes",
       "status": "Integration Verified",
       "entry": "Protected unary Connect and configured GraphQL outcome/ledger recording",

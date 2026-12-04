@@ -84,6 +84,14 @@ describe('docs-check', () => {
     expect(r.filter((x) => x.includes('sign'))).toEqual([]);
   });
 
+  it('checks nested admission inspection options against their exact CLI leaf', async () => {
+    const prefix = 'sigilrail pq execution-admission';
+    expect(await rules(fence('bash', prefix + ' inspect b.db reader.json scopes.json --retained-receipt kept.json'))).toEqual([]);
+    expect(await rules(fence('bash', prefix + ' inspect-archive b.db reader.json scopes.json --expected-sequence 512'))).toEqual([]);
+    expect(await rules(fence('bash', prefix + ' inspect b.db reader.json scopes.json --expected-sequence 512')))
+      .toEqual(['cli: unknown flag "--expected-sequence" for "mcp-gateway inspect"']);
+  });
+
   it('a skip marker exempts one block', async () => {
     expect(await rules(`<!-- docs-check: skip -->\n${fence('json', '{ bad }')}`)).toEqual([]);
   });
