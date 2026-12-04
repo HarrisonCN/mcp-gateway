@@ -59,6 +59,27 @@
     {
       "id": "trust-history-pagination",
       "status": "Planned"
+    },
+    {
+      "id": "workload-local-execution-journal",
+      "status": "Integration Verified",
+      "protocol": "Connect JSON and fixed-operation GraphQL over IPv4 loopback",
+      "entry": "/api/v1/workload/api-upstreams/call",
+      "source": [
+        "src/security/workload-execution-journal.ts",
+        "src/features/api-upstreams.ts"
+      ],
+      "configuration": "runtimeTrust.workloadEvidenceFile",
+      "provider": "Node SQLite on protected POSIX storage",
+      "boundary": "Durable local execution intent before network dispatch; Gateway-observed outcome only",
+      "test": [
+        "test/workload-connect-ix.test.ts",
+        "test/workload-execution-journal.test.ts"
+      ],
+      "limitations": [
+        "Experimental",
+        "Not a signed Audit V2 log, independent witness, distributed ledger or completeness proof"
+      ]
     }
   ]
 }

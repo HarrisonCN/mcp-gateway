@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
+import { renameSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadSqlite } from '../src/monitor/audit.js';
 import { hybridKeygen, hybridSign } from '../src/security/pq.js';
@@ -59,6 +60,13 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     let calls = 0;
     output.on('line', line => { if (JSON.parse(line).event === 'lookup') calls++; });
     const dir = f.directory('runtime'), file = join(dir, 'settings.json'), config = join(dir, 'gateway.json');
+    const evidenceFile = join(dir, 'workload-evidence.sqlite');
+    const evidence = () => {
+      const sqlite = loadSqlite()!;
+      const db = new sqlite.DatabaseSync(evidenceFile, { readOnly: true });
+      try { return db.prepare('SELECT * FROM workload_execution ORDER BY id').all(); }
+      finally { db.close(); }
+    };
     const gatewayPort = await port(), base = 'http://127.0.0.1:' + gatewayPort, upstreamOrigin = 'http://127.0.0.1:' + upstreamPort;
     const dns = 'example.Inventory', rpc = 'Lookup';
     const graphql = spawn(process.execPath, ['test/fixtures/workload-graphql.mjs'], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
@@ -92,7 +100,7 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     expect(cli('pq', 'trust', 'init-runtime', file, '--json')).toMatchObject({ ok: true, revision: 1 });
     const adminKey = randomBytes(32).toString('hex');
     seal(config, { version: 13, port: gatewayPort, host: '127.0.0.1', logLevel: 'error', servers: [],
-      auth: { strategy: 'api-key', apiKeys: [adminKey] }, runtimeTrust: { settingsFile: file },
+      auth: { strategy: 'api-key', apiKeys: [adminKey] }, runtimeTrust: { settingsFile: file, workloadEvidenceFile: evidenceFile },
       features: { apiUpstreams: [{ id: 'inventory', kind: 'grpc', url: upstreamOrigin, destinationPolicy: 'loopback-only', timeoutMs: 2000,
         methods: [{ name: 'lookup', service: dns, method: rpc }] },
         { id: 'stock', kind: 'graphql', url: graphqlTarget, destinationPolicy: 'loopback-only', timeoutMs: 9500,
@@ -135,6 +143,7 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     expect((await post(route + '/call', { nonce: resourceProof.nonce, arguments: differentResource,
       signature: hybridSign(signer, workloadProofBytes(resourceProof), 'native') })).status).toBe(403);
     expect(calls).toBe(0);
+    expect(evidence()).toEqual([]);
     const parallel = await Promise.all([submit(proof), submit(proof)]);
     expect(parallel.map(r => r.status).sort()).toEqual([200, 403]);
     expect(await parallel.find(r => r.ok)!.json()).toEqual({ success: true, result: { sku: 'demo', inStock: true } });
@@ -161,6 +170,26 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     expect((await dispatch(connect)).status).toBe(200);
     await until(async () => calls, count => count === 2);
     expect(graphqlCalls).toBe(1);
+    expect(evidence().map(({ protocol, operation, outcome }) => [protocol, operation, outcome])).toEqual([
+      ['connect', 'inventory.lookup', 'returned-success'],
+      ['graphql', 'stock.read', 'returned-success'],
+      ['connect', 'inventory.lookup', 'returned-success'],
+    ]);
+    const rendered = JSON.stringify(evidence());
+    expect(rendered).not.toContain('demo');
+    expect(rendered).not.toContain(challenge.nonce);
+    expect(rendered).not.toContain(graphqlTarget);
+
+    // Loss of the configured local journal denies an otherwise authorized call before network dispatch.
+    await sleep(1100);
+    const unavailable = await signRequest('inventory-connect-v2', args);
+    renameSync(evidenceFile, evidenceFile + '.displaced');
+    try {
+      const response = await dispatch(unavailable);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'workload-evidence-unavailable' });
+      expect(calls).toBe(2);
+    } finally { renameSync(evidenceFile + '.displaced', evidenceFile); }
 
     const control = (message: string) => new Promise<void>(resolve => {
       graphql.once('message', () => resolve());
@@ -172,6 +201,7 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     const holding = await Promise.all(Array.from({ length: 4 }, () => signRequest('stock-graphql', structured)));
     const running = holding.map(dispatch);
     await until(async () => graphqlCalls, n => n === 5);
+    expect(evidence().filter(row => row.outcome === null)).toHaveLength(4);
     const queued = await signRequest('inventory-connect-v2', args);
     let finished = false;
     const pending = dispatch(queued).finally(() => { finished = true; });
@@ -200,5 +230,7 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
       { authorization: 'Bearer ' + adminKey })).status).toBe(403);
     expect(calls).toBe(2);
     expect(graphqlCalls).toBe(5);
+    expect(evidence().filter(row => row.outcome === 'returned-success')).toHaveLength(7);
+    expect(evidence().filter(row => row.outcome === null)).toHaveLength(0);
   }, 45000);
 });
