@@ -265,3 +265,5 @@ See [durable trust](../v18/security-trust-phase4.md).
 Filesystem ownership and trusted ancestors remain deployment assumptions; these checks do not isolate the store from other processes with the same operator UID.
 
 The Authority and Witness have separate service identities and signing keys. Single database restoration is detected against separately retained evidence. Simultaneous recovery of all trust boundaries to an old head and compromise of a privileged Witness account remain residual risks. [Phase VII security boundaries](../v18/security-distributed-trust-phase7.md)
+
+Phase VIII.1 denies covered tool dispatch when trust is unavailable, expired, or the bound key is ineligible. A compromised API key still has the permissions of its bound subject until revocation or credential change; runtime key possession is not proven. Restoring all service, replica and operator checkpoints together remains outside the rollback guarantee. [Phase VIII.1 security boundaries](../v18/security-runtime-enforcement-phase8.md)

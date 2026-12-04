@@ -237,7 +237,7 @@ export const v12Section = (k: string): string => V12_SECTION_RENAMES[k] ?? k;
 export function buildV12ConfigSchema(topLevelKeys: readonly string[] = CONFIG_FILE_KEYS): Record<string, unknown> {
   const unchanged = { $comment: 'unchanged from schema v11 (validated by the runtime schema)' };
   const featureKeys = (FEATURE_CONFIG_KEYS as readonly string[]).map(v12Section).sort();
-  const skip = new Set(['version', 'features', 'kernel', 'state', 'configDir', 'deprecations', ...(FEATURE_CONFIG_KEYS as readonly string[])]);
+  const skip = new Set(['version', 'features', 'kernel', 'state', 'configDir', 'deprecations', 'runtimeTrust', ...(FEATURE_CONFIG_KEYS as readonly string[])]);
   const others = [...new Set(topLevelKeys)].filter((k) => !skip.has(k)).sort();
   const configurable = FEATURE_MANIFEST.filter((e) => e.failurePolicyConfigurable).map((e) => e.id).sort();
   const { $schema: _pqDialect, ...pqTls } = z.toJSONSchema(PqTlsSchema, { target: 'draft-07', io: 'input' });

@@ -1,3 +1,4 @@
+import { RuntimeTrustConfigSchema } from '../features/schemas/runtime-trust.js';
 import { createHash } from 'node:crypto';
 /**
  * Configuration loader
@@ -677,6 +678,7 @@ const GatewayConfigSchema = z.object({
   // 10.8 (EXPERIMENTAL): differential privacy / federated query; post-quantum (ML-DSA hybrid) identity
   privacy: PrivacySchema.optional(),
   pqIdentity: PqIdentitySchema.optional(),
+  runtimeTrust: RuntimeTrustConfigSchema.optional(),
   logLevel: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   reconnect: ReconnectSchema.optional(),
   audit: z

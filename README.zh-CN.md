@@ -109,6 +109,8 @@ Docker、Helm、反向代理和安全加固见[部署指南](docs/deployment.md)
 
 开发分支已加入可独立运行的混合签名见证服务。[部署、验证与恢复说明](docs/v18/security-distributed-trust-phase7.md)
 
+VIII.1 为直连的 REST 和 MCP 工具调用提供实验性运行时信任校验。[覆盖范围与限制](docs/v18/security-runtime-enforcement-phase8.md)
+
 [Phase II 设计与限制](docs/v18/security-trust-phase2.md) · [PQ TLS 配置](docs/guides/pq-tls.md) ·
 [PQ 身份](docs/guides/pq-identity.md) · [威胁模型](docs/security/threat-model.md)
 

@@ -132,6 +132,8 @@ export interface RequestOptions {
    * still draining — and is refused when none is left; it never reaches a session of another generation.
    */
   configKey?: string;
+  /** Final synchronous authorization, after the upstream semaphore (never supplied by the wire caller). */
+  beforeDispatch?: () => ProxyResponse['error'] | undefined;
 }
 
 /** A session opened aside by a hot reload's Prepare phase (13.2.0): not used for any request until installed. */
@@ -736,6 +738,7 @@ export class McpProxy extends EventEmitter {
       options.signal,
       options.onProgress,
       options.caller,
+      options.beforeDispatch,
     );
   }
 
@@ -969,10 +972,11 @@ export class McpProxy extends EventEmitter {
     signal?: AbortSignal,
     onProgress?: (update: ProgressUpdate) => void,
     caller?: RelayCaller,
+    beforeDispatch?: RequestOptions['beforeDispatch'],
   ): Promise<ProxyResponse> {
     session.active++;
     try {
-      return await this._sendRequestInner(session, method, params, timeout, limited, signal, onProgress, caller);
+      return await this._sendRequestInner(session, method, params, timeout, limited, signal, onProgress, caller, beforeDispatch);
     } finally {
       session.active--;
       if (session.active === 0 && session.closeWhenIdle) void this._close(session);
@@ -988,6 +992,7 @@ export class McpProxy extends EventEmitter {
     signal?: AbortSignal,
     onProgress?: (update: ProgressUpdate) => void,
     caller?: RelayCaller,
+    beforeDispatch?: RequestOptions['beforeDispatch'],
   ): Promise<ProxyResponse> {
     const serverId = session.config.id;
     const startTime = Date.now();
@@ -1021,6 +1026,8 @@ export class McpProxy extends EventEmitter {
       // A slot can be granted after the deadline but before the queue timer fires.
       const remaining = deadline - Date.now();
       if (remaining <= 0) return timedOut();
+      const denied = beforeDispatch?.();
+      if (denied) return { success: false, error: denied, durationMs: Date.now() - startTime };
 
       return await new Promise<ProxyResponse>((resolveRaw) => {
         const id = nextId();

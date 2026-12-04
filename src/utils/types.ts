@@ -190,6 +190,7 @@ export interface GatewayConfig {
   /** Post-quantum identity, EXPERIMENTAL (10.8). */
   pqIdentity?: import('../features/schemas/pq-identity.js').PqIdentityConfig;
   /** Post-quantum TLS (9.7). */
+  runtimeTrust?: { settingsFile: string };
   postQuantumTls?: import('../features/schemas/pq-tls.js').PqTlsConfig;
   /** Self-healing (9.6). */
   selfHealing?: import('../features/schemas/self-healing.js').SelfHealingConfig;

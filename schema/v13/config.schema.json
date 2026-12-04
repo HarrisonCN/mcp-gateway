@@ -1988,6 +1988,21 @@
     },
     "tenants": {
       "$comment": "unchanged from schema v11 (validated by the runtime schema)"
+    },
+    "runtimeTrust": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "settingsFile"
+      ],
+      "properties": {
+        "settingsFile": {
+          "type": "string",
+          "pattern": "^/",
+          "maxLength": 4096
+        }
+      },
+      "description": "Opt-in POSIX runtime tool authorization backed by independently witnessed trust; restart only."
     }
   }
 }

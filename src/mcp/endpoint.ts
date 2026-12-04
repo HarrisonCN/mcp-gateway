@@ -1484,6 +1484,7 @@ export class McpEndpoint {
       timeoutMs: server.timeout,
       clientId: (req as AuthedRequest).clientId,
       principal: clientPrincipal((req as AuthedRequest).clientId, session.auth.scope),
+      directTrustIngress: true,
       via: 'mcp',
       signal,
       onProgress,

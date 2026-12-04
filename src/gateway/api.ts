@@ -614,7 +614,7 @@ export function createApiRouter(
     return { ...(error.data && typeof error.data === 'object' ? (error.data as Record<string, unknown>) : {}), explain };
   };
 
-  async function runToolCall(req: Request, body: Record<string, unknown>, res: ToolCallResponse, opts: { replayOf?: string; fromPeer?: string; peerTimeoutMs?: number; onProgress?: (u: { progress: number; total?: number; message?: string }) => void; signal?: AbortSignal } = {}): Promise<void> {
+  async function runToolCall(req: Request, body: Record<string, unknown>, res: ToolCallResponse, opts: { replayOf?: string; fromPeer?: string; peerTimeoutMs?: number; directTrustIngress?: true; onProgress?: (u: { progress: number; total?: number; message?: string }) => void; signal?: AbortSignal } = {}): Promise<void> {
     const { tool, server: serverId } = body;
     const args = body.arguments ?? {};
 
@@ -750,6 +750,7 @@ export function createApiRouter(
       ...(typeof req.res?.locals?.mgwAuthMs === 'number' ? { authMs: req.res.locals.mgwAuthMs as number } : {}),
       ...(opts.replayOf ? { replayOf: opts.replayOf } : {}),
       ...(opts.fromPeer ? { fromPeer: opts.fromPeer } : {}),
+      ...(opts.directTrustIngress ? { directTrustIngress: true as const } : {}),
       ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
@@ -818,7 +819,7 @@ export function createApiRouter(
     rateLimit,
     admit,
     asyncHandler(async (req, res) => {
-      await runToolCall(req, (req.body ?? {}) as Record<string, unknown>, res);
+      await runToolCall(req, (req.body ?? {}) as Record<string, unknown>, res, { directTrustIngress: true });
     }),
   );
 

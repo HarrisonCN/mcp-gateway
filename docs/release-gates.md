@@ -111,3 +111,5 @@ A short soak (30–45 min) on a shared machine shows the harness and the invaria
 latency numbers are not comparable with a baseline measured at another time on a busy machine.
 
 Phase VII requires process evidence for the Witness, Authority migration, and recovery on the candidate SHA. Gate A, Gate B and Gate C remain open. [Phase VII security boundaries](v18/security-distributed-trust-phase7.md)
+
+Phase VIII.1 adds reproducible evidence for two Gateway processes, witnessed freshness, revocation of future dispatch, expired observation rejection and replica recovery. This is supplementary evidence and does not change A/B/C. [Phase VIII.1 security boundaries](v18/security-runtime-enforcement-phase8.md)

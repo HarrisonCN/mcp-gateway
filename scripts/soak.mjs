@@ -130,7 +130,8 @@ const OP = 'soak-operator-0123456789abcdef';
 const SECRET = { acme: 'tenant-secret-acme', labs: 'tenant-secret-labs' };
 const OWNER = { 'acme-db': 'acme', 'labs-db': 'labs' };
 function configText(port, proxyPort) {
-  const v = maj >= 14 ? 12 : 11;
+  // Preserve the historical baseline format; current builds refuse schema v12.
+  const v = maj >= 16 ? 13 : maj >= 14 ? 12 : 11;
   const srv = (id) => `  - id: ${id}\n    name: ${id}\n    transport: stdio\n    command: ${JSON.stringify(process.execPath)}\n    args: [${JSON.stringify(UPSTREAM)}]\n    env: { LEDGER: ${JSON.stringify(LEDGER)}, SERVER_ID: ${id} }\n    inject:\n      - { ref: "secret://env/SOAK_SECRET_{tenant}", argument: api_key }\n`;
   return [
     `version: ${v}`, `host: 127.0.0.1`, `port: ${port}`, `logLevel: warn`,

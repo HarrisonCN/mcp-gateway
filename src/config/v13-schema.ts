@@ -48,6 +48,12 @@ export function buildV13ConfigSchema(): Record<string, unknown> {
     ];
   }
 
+  s.properties.runtimeTrust = {
+    type: 'object', additionalProperties: false, required: ['settingsFile'],
+    properties: { settingsFile: { type: 'string', pattern: '^/', maxLength: 4096 } },
+    description: 'Opt-in POSIX runtime tool authorization backed by independently witnessed trust; restart only.',
+  };
+
   s.properties.mcp = {
     $comment: 'unchanged from schema v12 except protocolVersions (validated by the runtime schema)',
     type: 'object',
