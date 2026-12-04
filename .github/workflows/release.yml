@@ -7,6 +7,7 @@ on:
 permissions:
   contents: write
   checks: read
+  actions: read
 
 jobs:
   assets:

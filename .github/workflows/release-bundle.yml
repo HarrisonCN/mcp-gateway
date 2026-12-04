@@ -12,6 +12,7 @@ on:
 permissions:
   contents: read
   checks: read
+  actions: read
 jobs:
   prepare:
     name: Release bundle preparation
