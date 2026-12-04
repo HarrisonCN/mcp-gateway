@@ -5,6 +5,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
 import { readFileSync, renameSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
+import { loadConfig } from '../src/config/loader.js';
+import { Gateway } from '../src/gateway/index.js';
 import { loadSqlite } from '../src/monitor/audit.js';
 import { TrustStore } from '../src/security/trust-store.js';
 import { signCheckpointV2, verifyCheckpointsV2 } from '../src/security/audit-checkpoints.js';
@@ -16,7 +18,10 @@ import { cli, deployment, port, seal, stop } from './helpers/witness-deployment.
 
 let deployed: Awaited<ReturnType<typeof deployment>> | undefined;
 const children: ChildProcess[] = [];
+let embeddedGateway: Gateway | undefined;
 afterEach(async () => {
+  await embeddedGateway?.stop();
+  embeddedGateway = undefined;
   await Promise.all(children.splice(0).map(stop));
   await deployed?.close();
   deployed = undefined;
@@ -33,7 +38,8 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('witnessed workload Connect and GraphQL execution', () => {
-  it('authenticates with two real signatures, consumes a nonce once, and stops dispatch after witnessed revocation', async () => {
+  it.each(['CLI subprocess', 'in-process Gateway'] as const)(
+    '%s: verifies hybrid proofs, execution evidence, and witnessed revocation over real sockets', async (mode) => {
     const f = deployed = await deployment();
     const scope = { tenant: 'team', subject: 'inventory-worker', purpose: 'workload-identity' };
     const target = { ...f.target, ...scope };
@@ -127,12 +133,17 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
         { id: 'stock', kind: 'graphql', url: graphqlTarget, destinationPolicy: 'loopback-only', timeoutMs: 9500,
           operations: [{ name: 'read', document }] },
       ] } });
-    const g = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config], {
-      stdio: ['ignore', 'ignore', 'pipe'],
-    });
-    children.push(g);
     let diagnostics = '';
-    g.stderr!.on('data', chunk => diagnostics += chunk.toString());
+    if (mode === 'CLI subprocess') {
+      const g = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      children.push(g);
+      g.stderr!.on('data', chunk => diagnostics += chunk.toString());
+    } else {
+      embeddedGateway = new Gateway(await loadConfig(config));
+      await embeddedGateway.start();
+    }
     const route = '/api/v1/workload/api-upstreams';
     const headers = { 'content-type': 'application/json' };
     const post = (path: string, value: unknown, extra: Record<string, string> = {}) => fetch(base + path, {

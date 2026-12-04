@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadSqlite } from '../src/monitor/audit.js';
-import { verifyExecutionEntries } from '../src/security/workload-execution-ledger.js';
+import { entryHash, verifyExecutionEntries } from '../src/security/workload-execution-ledger.js';
+import { checkpointDigest, signCheckpointV2 } from '../src/security/audit-checkpoints.js';
+import { hybridKeygen } from '../src/security/pq.js';
 import { WorkloadExecutionJournal } from '../src/security/workload-execution-journal.js';
 
 describe.skipIf(process.platform === 'win32')('local workload execution evidence', () => {
@@ -44,4 +46,43 @@ describe.skipIf(process.platform === 'win32')('local workload execution evidence
       } finally { db.close(); }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+  it('covers the actual checkpoint range and distinguishes refused execution from unknown outcomes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'workload-checkpoints-'));
+    const path = join(dir, 'journal.db');
+    try {
+      const ledger = new WorkloadExecutionJournal(path);
+      const key = hybridKeygen('ml-dsa-65', 'native');
+      const sign = ({ stream, sequence, digest, previous }: { stream: string; sequence: number; digest: string; previous: string | null }) =>
+        signCheckpointV2({ format: 2, stream, instance: stream, sequence, head: digest, previous, tenant: null,
+          domain: 'domain', subject: 'audit', keyId: 'checkpoint-key', keyVersion: 1, algorithm: 'ml-dsa-65', issuedAt: Date.now() },
+        key.privateKey, 'native');
+      ledger.checkpoint(() => { throw new Error('Empty ledgers have no head'); });
+      const input = { protocol: 'connect' as const, generation: 1, revision: 1, domain: 'domain', subject: 'subject',
+        workload: 'test', tenant: 'tenant', operation: 'local.lookup' };
+      const refused = ledger.begin(input);
+      ledger.finish(refused, 'not-dispatched');
+      ledger.checkpoint(() => undefined);
+      expect(ledger.exportLocal().checkpoints).toEqual([]);
+      ledger.checkpoint(sign);
+      ledger.checkpoint(() => { throw new Error('The previous checkpoint is too recent'); });
+      for (let i = 0; i < 64; i++) {
+        const handle = ledger.begin(input);
+        ledger.finish(handle, 'not-dispatched');
+      }
+      ledger.checkpoint(sign);
+      expect(ledger.lookup(refused.executionId, input)).toMatchObject({ state: 'not-dispatched', retryable: false, evidence: 'recorded' });
+      const bundle = new WorkloadExecutionJournal(path, true).exportLocal();
+      expect(bundle.checkpoints.map(c => c.payload.sequence)).toEqual([2, 130]);
+      expect(bundle.checkpoints[1]!.payload.previous).toBe(checkpointDigest(bundle.checkpoints[0]));
+      expect(bundle.verification).toMatchObject({ checkpointedThrough: 130, signature: 'not-verified', completeness: 'unknown' });
+      expect(() => verifyExecutionEntries(bundle.entries.slice(0, -1), bundle.stream, bundle.checkpoints)).toThrow('does not cover');
+      const invalid = structuredClone(bundle.entries.slice(0, 2));
+      const outcome = invalid[1]!.payload;
+      if (outcome.type !== 'outcome') throw new Error('Expected terminal evidence');
+      outcome.state = 'upstream-response-observed';
+      const invalidEntries = [invalid[0], { payload: outcome, hash: entryHash(outcome) }];
+      expect(() => verifyExecutionEntries(invalidEntries, bundle.stream)).toThrow('event sequence');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
 });
