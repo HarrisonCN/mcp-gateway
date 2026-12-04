@@ -1,5 +1,7 @@
 # R1.2: witnessed workload execution for one Connect operation
 
+For the later shared scheduler and format 2 GraphQL option, see [R1.3](unified-runtime-r1-3.md). This page describes the original R1.2 baseline.
+
 Status: **experimental; real process integration**. This adds a non-API-key authentication option to a new, narrow loopback route. It does not replace the Gateway lifecycle, introduce a parallel policy engine, or enable arbitrary non-MCP admin dispatch under strict runtime trust.
 
 ## Path and invariants

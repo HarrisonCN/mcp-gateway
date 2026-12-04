@@ -5,18 +5,60 @@
     {
       "id": "witnessed-connect-workload",
       "status": "Integration Verified",
-      "source": ["src/runtime/execution.ts", "src/security/workload-proof.ts", "src/features/api-upstreams.ts"],
+      "source": [
+        "src/runtime/execution.ts",
+        "src/security/workload-proof.ts",
+        "src/features/api-upstreams.ts"
+      ],
       "entry": "/api/v1/workload/api-upstreams",
       "protocol": "Connect JSON/HTTP loopback",
       "boundary": "Local workload authentication, exact operation and destination, independently witnessed current key",
       "configuration": "runtimeTrust settings with workloadIdentity and loopback-only apiUpstreams",
       "provider": "Node native ML-DSA-65 + Ed25519",
       "test": "test/workload-connect-ix.test.ts",
-      "limitations": ["Experimental", "Loopback/POSIX/local nonce store", "No queue, stream, federation or online audit"]
+      "limitations": [
+        "Experimental",
+        "Loopback/POSIX/local nonce store",
+        "No stream, federation or online audit; shared bounded queue since R1.3"
+      ]
     },
-    { "id": "live-audit-v2", "status": "Planned" },
-    { "id": "remote-workload-admission", "status": "Planned" },
-    { "id": "workload-automatic-key-rotation", "status": "Planned" },
-    { "id": "trust-history-pagination", "status": "Planned" }
+    {
+      "id": "witnessed-versioned-workload-capability",
+      "status": "Integration Verified",
+      "protocol": "Connect JSON and fixed-operation GraphQL over IPv4 loopback",
+      "entry": "/api/v1/workload/api-upstreams",
+      "source": [
+        "src/features/api-upstreams.ts",
+        "src/security/workload-proof.ts",
+        "src/runtime/execution-scheduler.ts"
+      ],
+      "configuration": "runtimeTrust settings format 2 and operator-registered loopback-only apiUpstreams",
+      "provider": "Node native ML-DSA-65 + Ed25519",
+      "boundary": "Exact canonical JSON resource, pinned destination and operation, process-local admission and single-use proof",
+      "test": [
+        "test/workload-connect-ix.test.ts",
+        "test/execution-scheduler-r13.test.ts"
+      ],
+      "limitations": [
+        "Experimental",
+        "No cross-node challenge, online audit, remote admission, or formal performance qualification"
+      ]
+    },
+    {
+      "id": "live-audit-v2",
+      "status": "Planned"
+    },
+    {
+      "id": "remote-workload-admission",
+      "status": "Planned"
+    },
+    {
+      "id": "workload-automatic-key-rotation",
+      "status": "Planned"
+    },
+    {
+      "id": "trust-history-pagination",
+      "status": "Planned"
+    }
   ]
 }

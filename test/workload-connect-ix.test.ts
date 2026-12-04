@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { loadSqlite } from '../src/monitor/audit.js';
 import { hybridKeygen, hybridSign } from '../src/security/pq.js';
 import { workloadArgumentsDigest, workloadProofBytes } from '../src/security/workload-proof.js';
 import { hash, verifyPublication } from '../src/security/witness-v2.js';
@@ -27,7 +28,7 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
   throw new Error('Did not observe expected runtime state');
 }
 
-describe.skipIf(process.platform === 'win32')('R1.2 witnessed workload Connect execution', () => {
+describe.skipIf(process.platform === 'win32')('witnessed workload Connect and GraphQL execution', () => {
   it('authenticates with two real signatures, consumes a nonce once, and stops dispatch after witnessed revocation', async () => {
     const f = deployed = await deployment();
     const scope = { tenant: 'team', subject: 'inventory-worker', purpose: 'workload-identity' };
@@ -60,11 +61,31 @@ describe.skipIf(process.platform === 'win32')('R1.2 witnessed workload Connect e
     const dir = f.directory('runtime'), file = join(dir, 'settings.json'), config = join(dir, 'gateway.json');
     const gatewayPort = await port(), base = 'http://127.0.0.1:' + gatewayPort, upstreamOrigin = 'http://127.0.0.1:' + upstreamPort;
     const dns = 'example.Inventory', rpc = 'Lookup';
+    const graphql = spawn(process.execPath, ['test/fixtures/workload-graphql.mjs'], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+    children.push(graphql);
+    let graphqlCalls = 0;
+    graphql.on('message', (message: { received?: boolean }) => { if (message.received) graphqlCalls++; });
+    const graphqlPort = await new Promise<number>((resolve, reject) => {
+      graphql.once('message', (message: { port: number }) => resolve(message.port));
+      graphql.once('error', reject);
+      graphql.once('exit', code => reject(new Error('GraphQL fixture exited: ' + code)));
+    });
+    const graphqlTarget = 'http://127.0.0.1:' + graphqlPort + '/graphql';
+    const document = 'query Stock($resource: InventoryResource!) { stock(resource: $resource) { sku available } }';
+    const structured = { resource: { catalog: 'private', item: { sku: 'demo' } } };
+    const exactArgumentsDigest = workloadArgumentsDigest(structured);
+    const identity = { tenant: scope.tenant, subject: scope.subject, keyId: target.keyId, keyVersion: 1 };
+
     seal(file, { roots: f.roots, authority: f.endpoints.read, witness: f.endpoints.wread, floorDb: join(dir, 'floor.sqlite'),
       initialPin: { revision: 1, receiptDigest: hash(terminal.receipt) }, maxAgeMs: 4000, bindings: [],
       workloadIdentity: { audience: 'inventory-gateway:instance-one', bindings: [
         { id: 'inventory-worker', tenant: scope.tenant, subject: scope.subject, keyId: target.keyId, keyVersion: 1,
           upstream: 'inventory', operation: 'lookup', service: dns, method: rpc, resource: { argument: 'sku', value: 'demo' }, target: upstreamOrigin + '/' + dns + '/' + rpc },
+        { ...identity, id: 'stock-graphql', format: 2, protocol: 'graphql', capabilityVersion: 1,
+          upstream: 'stock', operation: 'read', resource: { exactArgumentsDigest }, target: graphqlTarget, documentDigest: hash(document) },
+        { ...identity, id: 'inventory-connect-v2', format: 2, protocol: 'connect', capabilityVersion: 1,
+          upstream: 'inventory', operation: 'lookup', service: dns, method: rpc,
+          resource: { exactArgumentsDigest: workloadArgumentsDigest({ sku: 'demo' }) }, target: upstreamOrigin + '/' + dns + '/' + rpc },
         { id: 'mismatched-destination', tenant: scope.tenant, subject: scope.subject, keyId: target.keyId, keyVersion: 1,
           upstream: 'inventory', operation: 'lookup', service: dns, method: rpc, resource: { argument: 'sku', value: 'demo' }, target: upstreamOrigin + '/another-service/Lookup' },
       ] } });
@@ -73,7 +94,10 @@ describe.skipIf(process.platform === 'win32')('R1.2 witnessed workload Connect e
     seal(config, { version: 13, port: gatewayPort, host: '127.0.0.1', logLevel: 'error', servers: [],
       auth: { strategy: 'api-key', apiKeys: [adminKey] }, runtimeTrust: { settingsFile: file },
       features: { apiUpstreams: [{ id: 'inventory', kind: 'grpc', url: upstreamOrigin, destinationPolicy: 'loopback-only', timeoutMs: 2000,
-        methods: [{ name: 'lookup', service: dns, method: rpc }] }] } });
+        methods: [{ name: 'lookup', service: dns, method: rpc }] },
+        { id: 'stock', kind: 'graphql', url: graphqlTarget, destinationPolicy: 'loopback-only', timeoutMs: 9500,
+          operations: [{ name: 'read', document }] },
+      ] } });
     const g = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config], {
       stdio: ['ignore', 'ignore', 'pipe'],
     });
@@ -116,15 +140,65 @@ describe.skipIf(process.platform === 'win32')('R1.2 witnessed workload Connect e
     expect(await parallel.find(r => r.ok)!.json()).toEqual({ success: true, result: { sku: 'demo', inStock: true } });
     await until(async () => calls, count => count === 1);
 
+    const issueCapability = (workload: string, value: unknown) =>
+      post(route + '/challenge', { workload, argumentsDigest: workloadArgumentsDigest(value) });
+    const signRequest = async (workload: string, value: unknown) => {
+      const response = await issueCapability(workload, value);
+      expect(response.status).toBe(200);
+      const claim = await response.json() as typeof challenge;
+      return { nonce: claim.nonce, arguments: value, signature: hybridSign(signer, workloadProofBytes(claim), 'native'), claim };
+    };
+    const dispatch = ({ claim: _claim, ...request }: Awaited<ReturnType<typeof signRequest>>) => post(route + '/call', request);
+    const stock = await signRequest('stock-graphql', structured);
+    const connect = await signRequest('inventory-connect-v2', args);
+    expect(stock.claim).toMatchObject({ format: 2, protocol: 'graphql', capabilityVersion: 1 });
+    expect(connect.claim).toMatchObject({ format: 2, protocol: 'connect', capabilityVersion: 1 });
+    // Both proofs are validly signed, but are only valid for their bound claims and normalized argument object.
+    expect((await dispatch({ ...stock, signature: connect.signature })).status).toBe(403);
+    expect((await dispatch({ ...stock, arguments: { resource: { ...structured.resource, item: { sku: 1 } } } })).status).toBe(403);
+    expect((await issueCapability('stock-graphql', { ...structured, extra: true })).status).toBe(403);
+    expect(await (await dispatch(stock)).json()).toEqual({ success: true, result: { stock: { sku: 'demo', available: true } } });
+    expect((await dispatch(connect)).status).toBe(200);
+    await until(async () => calls, count => count === 2);
+    expect(graphqlCalls).toBe(1);
+
+    const control = (message: string) => new Promise<void>(resolve => {
+      graphql.once('message', () => resolve());
+      graphql.send(message);
+    });
+    // Clear the earlier workload's admission window before the queue scenario.
+    await sleep(1100);
+    await control('hold');
+    const holding = await Promise.all(Array.from({ length: 4 }, () => signRequest('stock-graphql', structured)));
+    const running = holding.map(dispatch);
+    await until(async () => graphqlCalls, n => n === 5);
+    const queued = await signRequest('inventory-connect-v2', args);
+    let finished = false;
+    const pending = dispatch(queued).finally(() => { finished = true; });
+    await sleep(100);
+    expect(finished).toBe(false);
+    expect((await dispatch(queued)).status).toBe(403); // Consumed before queueing.
+    expect(calls).toBe(2);
+
     const spare = await (await issue()).json() as typeof challenge;
     const revoked = await f.call('revoke', '/v1/transition', { action: 'revoke', operationId: 'rev', expectedRevision: act.revision,
       expectedSnapshotDigest: act.snapshotDigest, target });
     expect(revoked.revision).toBe(4);
-    await until(issue, response => response.status === 403);
+    // Observe the verified durable floor, not a 403 that could also be caused by admission limits.
+    await until(async () => {
+      const sqlite = loadSqlite()!;
+      const db = new sqlite.DatabaseSync(join(dir, 'floor.sqlite'), { readOnly: true });
+      try { return (db.prepare('SELECT revision FROM trust_floor WHERE id = 1').get() as { revision: number }).revision; }
+      finally { db.close(); }
+    }, revision => revision === revoked.revision, 3500);
+    await control('release');
+    expect((await pending).status).toBe(403);
+    expect((await Promise.all(running)).map(r => r.status)).toEqual([200, 200, 200, 200]);
     expect((await post(route + '/call', { nonce: spare.nonce, arguments: args,
       signature: hybridSign(signer, workloadProofBytes(spare), 'native') })).status).toBe(403);
     expect((await post('/api/v1/admin/api-upstreams/call', { tool: 'inventory.lookup', arguments: args },
       { authorization: 'Bearer ' + adminKey })).status).toBe(403);
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
+    expect(graphqlCalls).toBe(5);
   }, 45000);
 });

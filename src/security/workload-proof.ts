@@ -7,7 +7,8 @@ import type { RuntimeTrust, WorkloadBinding } from './runtime-trust.js';
 import { trustId } from './trust-store.js';
 import { digestHex, hash } from './witness-v2.js';
 
-const DOMAIN = 'sigilrail-workload-connect-proof:v1';
+const LEGACY_DOMAIN = 'sigilrail-workload-connect-proof:v1';
+const CAPABILITY_DOMAIN = 'sigilrail-workload-capability-proof:v2';
 const MAX_CHALLENGES = 128;
 const TTL_MS = 15_000;
 const algorithm = 'ed25519+ml-dsa-65' as const;
@@ -16,14 +17,28 @@ export const challengeInput = z.object({ workload: trustId, argumentsDigest: dig
 export const workloadCall = z.object({ nonce: nonceId, arguments: z.unknown(),
   signature: z.object({ alg: z.literal(algorithm), ed25519: z.string().length(88), mldsa: z.string().length(4412) }).strict() }).strict();
 
-type Challenge = Readonly<{
-  format: 1; audience: string; domain: string; workload: string; subject: string; tenant: string;
-  purpose: 'workload-identity'; keyId: string; keyVersion: number; method: 'POST';
-  operation: string; service: string; rpc: string; target: string; argumentsDigest: string;
+type IdentityClaim = Readonly<{
+  audience: string; domain: string; workload: string; subject: string; tenant: string;
+  purpose: 'workload-identity'; keyId: string; keyVersion: number;
+}>;
+type ChallengeFields = IdentityClaim & Readonly<{
+  method: 'POST'; operation: string; target: string; argumentsDigest: string;
   resourceDigest: string; nonce: string; expiresAt: number; algorithm: typeof algorithm;
 }>;
+type LegacyChallenge = ChallengeFields & Readonly<{ format: 1; service: string; rpc: string }>;
+type CapabilityChallenge = ChallengeFields & Readonly<{
+  format: 2; protocol: 'connect' | 'graphql'; capabilityVersion: number; descriptorDigest: string;
+}>;
+type Challenge = LegacyChallenge | CapabilityChallenge;
 type Held = { binding: WorkloadBinding; challenge: Challenge; generation: number; until: number };
-export const workloadProofBytes = (challenge: Challenge) => DOMAIN + '\n' + canonical(challenge);
+export const workloadProofBytes = (challenge: Challenge) =>
+  (challenge.format === 1 ? LEGACY_DOMAIN : CAPABILITY_DOMAIN) + '\n' + canonical(challenge);
+
+export function workloadDescriptorDigest(b: Extract<WorkloadBinding, { format: 2 }>): string {
+  return hash({ protocol: b.protocol, version: b.capabilityVersion, provider: b.upstream,
+    operation: b.operation, destination: b.target, resource: b.resource,
+    wire: b.protocol === 'connect' ? { service: b.service, method: b.method } : { documentDigest: b.documentDigest } });
+}
 
 export function workloadArgumentsDigest(value: unknown): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
@@ -59,15 +74,25 @@ export class WorkloadProofs {
   issue(id: string, argumentsDigest: string, generation: number, configured: (b: WorkloadBinding) => boolean): Challenge | undefined {
     const now = performance.now();
     if (!this.#budget(now)) return undefined;
-    for (const [n, old] of this.#pending) if (now >= old.until) this.#pending.delete(n);
+    let pendingForWorkload = 0;
+    for (const [n, old] of this.#pending) {
+      if (now >= old.until) this.#pending.delete(n);
+      else if (old.binding.id === id) pendingForWorkload++;
+    }
+    if (pendingForWorkload >= 6) return undefined;
     const binding = this.trust.workload(id);
     const audience = this.trust.workloadAudience;
     if (!audience || !binding || !configured(binding) || !this.trust.workloadKey(binding) || this.#pending.size >= MAX_CHALLENGES) return undefined;
-    const challenge: Challenge = Object.freeze({ format: 1, audience, domain: this.trust.workloadDomain,
+    if (binding.format === 2 && argumentsDigest !== binding.resource.exactArgumentsDigest) return undefined;
+    const fields: ChallengeFields = { audience, domain: this.trust.workloadDomain,
       workload: binding.id, tenant: binding.tenant, subject: binding.subject, purpose: 'workload-identity',
       keyId: binding.keyId, keyVersion: binding.keyVersion, method: 'POST',
-      operation: binding.upstream + '.' + binding.operation, service: binding.service, rpc: binding.method, target: binding.target,
-      argumentsDigest, resourceDigest: hash(binding.resource), nonce: randomBytes(32).toString('base64url'), expiresAt: Date.now() + TTL_MS, algorithm });
+      operation: binding.upstream + '.' + binding.operation, target: binding.target,
+      argumentsDigest, resourceDigest: hash(binding.resource), nonce: randomBytes(32).toString('base64url'), expiresAt: Date.now() + TTL_MS, algorithm };
+    const challenge: Challenge = binding.format === 2
+      ? Object.freeze({ ...fields, format: 2, protocol: binding.protocol,
+          capabilityVersion: binding.capabilityVersion, descriptorDigest: workloadDescriptorDigest(binding) })
+      : Object.freeze({ ...fields, format: 1, service: binding.service, rpc: binding.method });
     this.#pending.set(challenge.nonce, { binding, challenge, until: now + TTL_MS, generation });
     return challenge;
   }
@@ -80,10 +105,15 @@ export class WorkloadProofs {
     const key = this.trust.workloadKey(held.binding);
     const args = input.arguments;
     if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined;
-    const entries = Object.entries(args);
-    const [arg, value] = entries[0] ?? [];
-    if (entries.length !== 1 || arg !== held.binding.resource.argument || value !== held.binding.resource.value) return undefined;
-    if (!key || workloadArgumentsDigest(input.arguments) !== held.challenge.argumentsDigest ||
+    const digest = workloadArgumentsDigest(args);
+    if (held.binding.format === 2) {
+      if (digest !== held.binding.resource.exactArgumentsDigest) return undefined;
+    } else {
+      const entries = Object.entries(args);
+      const [arg, value] = entries[0] ?? [];
+      if (entries.length !== 1 || arg !== held.binding.resource.argument || value !== held.binding.resource.value) return undefined;
+    }
+    if (!key || digest !== held.challenge.argumentsDigest ||
         !hybridVerify(key, workloadProofBytes(held.challenge), input.signature, 'native').ok) return undefined;
     // Verification and consumption are synchronous: two requests cannot claim the same nonce.
     this.#pending.delete(input.nonce);
