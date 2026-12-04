@@ -194,6 +194,23 @@
       ]
     },
     {
+      "id": "admission-v2-transactional-history",
+      "status": "Integration Verified",
+      "entry": "Opt-in version-pinned independent Admission service and shared protected Gateway",
+      "source": [
+        "src/security/execution-admission-v2.ts",
+        "src/security/execution-admission-service.ts"
+      ],
+      "test": [
+        "test/execution-admission-v2-xvii.test.ts",
+        "test/independent-admission-xv.test.ts"
+      ],
+      "limitations": [
+        "Four logical SQLite segments, 512 V2 decisions each, plus preserved V1 prefix. No history pruning or detached V2 archive activation.",
+        "Maintenance migration requires fencing retired writers operationally. External retained receipts are operator advanced; they do not protect the newer tail against coordinated rollback."
+      ]
+    },
+    {
       "id": "strict-witnessed-protocol-outcomes",
       "status": "Integration Verified",
       "entry": "Protected unary Connect and configured GraphQL outcome/ledger recording",

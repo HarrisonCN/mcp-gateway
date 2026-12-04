@@ -10,19 +10,23 @@ import { bearerMatches, boundedBody, listenLocal, localEndpoint, protectedText, 
 import { digestHex, hash } from './witness-v2.js';
 import {
   attestExecutionAdmission, executionAdmissionClaim, ExecutionAdmissionConflict, executionAdmissionFloor, executionAdmissionLookup,
-  executionAdmissionNonce, executionAdmissionScope, executionAdmissionTransaction, initializeExecutionAdmission, inspectExecutionAdmission,
+  executionAdmissionNonce, executionAdmissionScope, executionAdmissionFloorV2, executionAdmissionTransaction, initializeExecutionAdmission, inspectExecutionAdmission,
   executionAdmissionReceiptDigest, verifyExecutionAdmissionReceipt, verifyExecutionAdmissionResponse, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor, type ExecutionAdmissionLookup,
   type ExecutionAdmissionReceipt, type ExecutionAdmissionResult, type ExecutionAdmissionRoots,
 } from './execution-admission.js';
+import { migrateExecutionAdmissionV2, openExecutionAdmissionV2, retainExecutionAdmissionV2Floor } from './execution-admission-v2.js';
 
 const config = z.object({
   port: servicePort, tls: serviceTls, db: trustPath, signingKeyFile: trustPath,
   witnessId: trustId, stream: z.uuidv4(), witnessKeyDigest: digestHex,
+  v2: z.object({ migrationReceiptFile: trustPath, migrationDigest: digestHex.optional() }).strict().optional(),
   scopes: z.array(executionAdmissionScope).min(1).max(64), retainedReceiptFile: trustPath.optional(), claimTokenSha256: digestHex, readTokenSha256: digestHex,
 }).strict();
-const requestBase = { nonce: executionAdmissionNonce, floor: executionAdmissionFloor.optional() };
-const claimRequest = z.object({ ...requestBase, input: executionAdmissionClaim }).strict();
-const lookupRequest = z.object({ ...requestBase, input: executionAdmissionLookup }).strict();
+function requests(format: 1 | 2) {
+  const shape = { nonce: executionAdmissionNonce, floor: (format === 2 ? executionAdmissionFloorV2 : executionAdmissionFloor).optional() };
+  return { claim: z.object({ ...shape, input: executionAdmissionClaim }).strict(),
+    lookup: z.object({ ...shape, input: executionAdmissionLookup }).strict() };
+}
 
 function setup(file: string) {
   const c = config.parse(JSON.parse(protectedText(file, 64 * 1024, true)));
@@ -31,60 +35,77 @@ function setup(file: string) {
     throw new Error('Invalid admission service provisioning');
   }
   const roots = { stream: c.stream, witnessId: c.witnessId, publicKey };
-  const retainedFloor = c.retainedReceiptFile ? readRetainedExecutionAdmissionFloor(c.retainedReceiptFile, roots) : undefined;
-  return { c, privateKey, store: { db: c.db, scopes: c.scopes, roots, retainedFloor } };
+  const retainedFloor = c.retainedReceiptFile ? readRetainedExecutionAdmissionFloor(c.retainedReceiptFile, roots, c.v2 ? 2 : 1) : undefined;
+  const store = { db: c.db, scopes: c.scopes, roots, retainedFloor };
+  const v2 = c.v2 ? { ...store, expectedMigrationDigest: c.v2.migrationDigest,
+    migrationFloor: readRetainedExecutionAdmissionFloor(c.v2.migrationReceiptFile, roots) } : undefined;
+  return { c, privateKey, store, v2 };
 }
 
 export function initExecutionAdmissionService(file: string) {
-  const { store } = setup(file);
+  const { store, v2 } = setup(file);
+  if (v2) throw new Error('V2 requires explicit migration');
   initializeExecutionAdmission(store);
 }
 
+export function migrateExecutionAdmissionService(file: string, v1: string) {
+  const { v2, privateKey } = setup(file);
+  if (!v2 || v2.expectedMigrationDigest) throw new Error('V2 migration requires a staging configuration');
+  return migrateExecutionAdmissionV2(v2, v1, privateKey);
+}
+
 export async function startExecutionAdmissionService(file: string) {
-  const { c, privateKey, store } = setup(file);
-  inspectExecutionAdmission(store);
+  const { c, privateKey, store, v2 } = setup(file);
+  const format = v2 ? 2 : 1, schemas = requests(format);
+  const segmentStore = v2 ? openExecutionAdmissionV2(v2, privateKey) : undefined;
+  if (!segmentStore) inspectExecutionAdmission(store);
   let window = performance.now(), reads = 0, claims = 0;
   const server = createServer({ ...serverLimits, ...tlsOptions(c.tls) }, async (req, res) => {
     try {
       if (req.method === 'GET' && req.url === '/healthz') return trustResponse(res, 200, { ok: true });
-      const claim = req.method === 'POST' && req.url === '/v1/claim';
-      if (!claim && !(req.method === 'POST' && req.url === '/v1/status')) throw new TrustHttpError(404, 'NotFound');
+      const claim = req.method === 'POST' && req.url === '/v' + format + '/claim';
+      if (!claim && !(req.method === 'POST' && req.url === '/v' + format + '/status')) throw new TrustHttpError(404, 'NotFound');
       if (!bearerMatches(req.headers.authorization, claim ? c.claimTokenSha256 : c.readTokenSha256)) throw new TrustHttpError(401, 'Unauthorized');
       const now = performance.now();
       if (now - window >= 1000) { window = now; reads = 0; claims = 0; }
       if (claim ? ++claims > 8 : ++reads > 12) throw new TrustHttpError(429, 'Busy');
-      const parsed = (claim ? claimRequest : lookupRequest).safeParse(await boundedBody(req, 4096));
+      const parsed = (claim ? schemas.claim : schemas.lookup).safeParse(await boundedBody(req, 4096));
       if (!parsed.success) throw new TrustHttpError(400, 'InvalidInput');
       if (res.destroyed || req.socket.destroyed) return;
       const { nonce, floor, input } = parsed.data;
-      const decision = executionAdmissionTransaction(store, input, floor, claim ? privateKey : undefined);
+      const decision = segmentStore ? segmentStore.decide(input, floor, claim)
+        : executionAdmissionTransaction(store, input, floor, claim ? privateKey : undefined);
       // The ephemeral activation is signed after the durable commit, then emitted only on this response.
       // Loss of the response does not return dispatch eligibility to a later retry.
-      return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, decision, nonce, claim ? 'claim' : 'lookup', input, floor));
+      return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, decision, nonce, claim ? 'claim' : 'lookup', input, floor, format, v2?.expectedMigrationDigest));
     } catch (error) {
       if (!res.headersSent && !res.destroyed) trustResponse(res, error instanceof TrustHttpError ? error.status : error instanceof ExecutionAdmissionConflict ? 409 : 503,
         { problem: error instanceof TrustHttpError ? error.code : error instanceof ExecutionAdmissionConflict ? 'AdmissionConflict' : 'AdmissionUnavailable' });
     }
   });
-  return listenLocal(server, c.port);
+  try {
+    await listenLocal(server, c.port);
+    if (segmentStore) server.once('close', () => segmentStore.close());
+    return server;
+  } catch (error) { segmentStore?.close(); throw error; }
 }
 
 const clientConfig = z.object({
-  endpoint: localEndpoint, witnessId: trustId, stream: z.uuidv4(),
+  endpoint: localEndpoint, witnessId: trustId, stream: z.uuidv4(), migrationDigest: digestHex.optional(),
   publicKey: z.object({ ed25519: z.string().max(256), mldsa: z.object({
     kty: z.literal('ML-DSA'), alg: z.literal('ml-dsa-65'), pub: z.string().max(3500),
   }).strict() }).strict(),
 }).strict();
 
 export function executionAdmissionClientRoots(file: string) {
-  const { endpoint, publicKey: p, ...expected } = clientConfig.parse(JSON.parse(protectedText(file, 16384, true)));
+  const { endpoint, publicKey: p, migrationDigest, ...expected } = clientConfig.parse(JSON.parse(protectedText(file, 16384, true)));
   const publicKey = { ed25519: ed25519PublicKey(p.ed25519).export({ type: 'spki', format: 'pem' }).toString(),
     mldsa: parseMlDsaKey(p.mldsa, false, 'native') };
-  return { endpoint, roots: { ...expected, publicKey } };
+  return { endpoint, migrationDigest, roots: { ...expected, publicKey } };
 }
 
-export function readRetainedExecutionAdmissionFloor(file: string, roots: ExecutionAdmissionRoots): ExecutionAdmissionFloor {
-  const receipt = verifyExecutionAdmissionReceipt(JSON.parse(protectedText(file, 8192, false)), roots);
+export function readRetainedExecutionAdmissionFloor(file: string, roots: ExecutionAdmissionRoots, format: 1 | 2 = 1): ExecutionAdmissionFloor {
+  const receipt = verifyExecutionAdmissionReceipt(JSON.parse(protectedText(file, 8192, false)), roots, format);
   return Object.freeze({ sequence: receipt.payload.sequence, digest: executionAdmissionReceiptDigest(receipt) });
 }
 
@@ -102,33 +123,47 @@ export function inspectExecutionAdmissionFiles(db: string, readerProfile: string
   return { ...verified, history: 'verified-v1-local-prefix', independentFloor: retainedFloor ? 'matched' : 'not-provided' };
 }
 
+export function retainExecutionAdmissionV2FloorFiles(db: string, readerProfile: string, scopesFile: string,
+  migrationReceiptFile: string, currentReceiptFile: string, candidateReceiptFile: string, output: string) {
+  const { roots, migrationDigest } = executionAdmissionClientRoots(readerProfile);
+  const scopes = z.array(executionAdmissionScope).min(1).max(64).parse(JSON.parse(protectedText(scopesFile, 64 * 1024, false)));
+  const migrationFloor = readRetainedExecutionAdmissionFloor(migrationReceiptFile, roots);
+  const retainedFloor = readRetainedExecutionAdmissionFloor(currentReceiptFile, roots, 2);
+  const candidate = verifyExecutionAdmissionReceipt(JSON.parse(protectedText(candidateReceiptFile, 8192, false)), roots, 2);
+  return retainExecutionAdmissionV2Floor({ db, roots, scopes, migrationFloor, retainedFloor,
+    expectedMigrationDigest: migrationDigest }, candidate, output);
+}
+
 type AdmissionEndpoint = ReturnType<typeof executionAdmissionClientRoots>;
-async function claimAt({ endpoint, roots }: AdmissionEndpoint, q: ExecutionAdmissionClaim,
+async function claimAt({ endpoint, roots, migrationDigest }: AdmissionEndpoint, q: ExecutionAdmissionClaim,
   prior?: ExecutionAdmissionFloor): Promise<ExecutionAdmissionResult> {
   const input = executionAdmissionClaim.parse(q);
   if (input.stream !== roots.stream) throw new Error('Admission claim stream mismatch');
   const nonce = randomBytes(32).toString('base64url');
-  const floor = prior === undefined ? undefined : executionAdmissionFloor.parse(prior);
-  const result = verifyExecutionAdmissionResponse(await trustRequest(endpoint, '/v1/claim', 16384, { nonce, input, floor }),
-    roots, nonce, 'claim', input, floor);
+  const format = migrationDigest === undefined ? 1 : 2;
+  const floor = prior === undefined ? undefined : (format === 2 ? executionAdmissionFloorV2 : executionAdmissionFloor).parse(prior);
+  const result = verifyExecutionAdmissionResponse(await trustRequest(endpoint, '/v' + format + '/claim', 16384, { nonce, input, floor }),
+    roots, nonce, 'claim', input, floor, format, migrationDigest);
   if (!result.receipt || result.disposition === 'unknown') throw new Error('Invalid admission claim response');
   return { receipt: result.receipt, disposition: result.disposition };
 }
 
-async function lookupAt({ endpoint, roots }: AdmissionEndpoint, q: ExecutionAdmissionLookup,
+async function lookupAt({ endpoint, roots, migrationDigest }: AdmissionEndpoint, q: ExecutionAdmissionLookup,
   prior?: ExecutionAdmissionFloor): Promise<ExecutionAdmissionReceipt | undefined> {
   const input = executionAdmissionLookup.parse(q);
   if (input.stream !== roots.stream) throw new Error('Admission lookup stream mismatch');
   const nonce = randomBytes(32).toString('base64url');
-  const floor = prior === undefined ? undefined : executionAdmissionFloor.parse(prior);
-  const result = verifyExecutionAdmissionResponse(await trustRequest(endpoint, '/v1/status', 16384, { nonce, input, floor }),
-    roots, nonce, 'lookup', input, floor);
+  const format = migrationDigest === undefined ? 1 : 2;
+  const floor = prior === undefined ? undefined : (format === 2 ? executionAdmissionFloorV2 : executionAdmissionFloor).parse(prior);
+  const result = verifyExecutionAdmissionResponse(await trustRequest(endpoint, '/v' + format + '/status', 16384, { nonce, input, floor }),
+    roots, nonce, 'lookup', input, floor, format, migrationDigest);
   return result.receipt ?? undefined;
 }
 
 
 /** Pin the trusted signing roots and remote configuration for the whole Gateway process generation. */
 export function bindExecutionAdmissionClients(writer: AdmissionEndpoint, reader: AdmissionEndpoint) {
+  if (writer.migrationDigest !== reader.migrationDigest) throw new Error('Admission reader and writer migration pins differ');
   const claimed = structuredClone(writer), queried = structuredClone(reader);
   return Object.freeze({
     claim: (q: ExecutionAdmissionClaim, prior?: ExecutionAdmissionFloor) => claimAt(claimed, q, prior),

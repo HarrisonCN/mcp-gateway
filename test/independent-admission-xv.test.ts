@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config/loader.js';
+import { executionAdmissionReceiptDigest, executionAdmissionTransaction, type ExecutionAdmissionScope } from '../src/security/execution-admission.js';
+import { openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
 import { Gateway } from '../src/gateway/index.js';
 import { WorkloadExecutionJournal } from '../src/security/workload-execution-journal.js';
 import { hybridKeygen, hybridSign } from '../src/security/pq.js';
@@ -38,7 +40,7 @@ async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout
 }
 
 describe.skipIf(process.platform === 'win32')('Phase XV independent execution continuity', () => {
-  it.each(['restart-after-SIGKILL', 'live-recovery'] as const)('never repeats a non-idempotent GraphQL mutation during %s', async mode => {
+  it.each(['restart-after-SIGKILL', 'live-recovery', 'v2-capacity-boundary'] as const)('never repeats a non-idempotent GraphQL mutation during %s', async mode => {
     const f = deployed = await deployment();
     const scope = { tenant: 'team', subject: 'inventory-worker', purpose: 'workload-identity' };
     const target = { ...f.target, ...scope };
@@ -205,15 +207,37 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     writeFileSync(adReaderToken!, adReadSecret, { mode: 0o600 });
     seal(adKeyFile!, adKey.privateKey);
     const common = { stream: bundle.stream, domain: f.roots.domain, tenant: scope.tenant, subject: scope.subject };
-    seal(adConfig!, { port: adPort, tls: adTls, db: join(ad, 'admission.sqlite'), signingKeyFile: adKeyFile,
-      witnessId: adId, stream: bundle.stream, witnessKeyDigest: hash(adKey.publicKey),
-      scopes: [{ ...common, workload: 'inventory-connect-v2', operation: 'inventory.lookup', protocol: 'connect' },
-        { ...common, workload: 'stock-graphql', operation: 'stock.read', protocol: 'graphql' }],
-      claimTokenSha256: sha(adWriteSecret), readTokenSha256: sha(adReadSecret) });
+    const scopes: ExecutionAdmissionScope[] = [
+      { ...common, workload: 'inventory-connect-v2', operation: 'inventory.lookup', protocol: 'connect' },
+      { ...common, workload: 'stock-graphql', operation: 'stock.read', protocol: 'graphql' }];
+    const adProvision = { port: adPort, tls: adTls, db: join(ad, 'admission.sqlite'), signingKeyFile: adKeyFile,
+      witnessId: adId, stream: bundle.stream, witnessKeyDigest: hash(adKey.publicKey), scopes,
+      claimTokenSha256: sha(adWriteSecret), readTokenSha256: sha(adReadSecret) };
+    seal(adConfig!, adProvision);
     const admissionRoots = { witnessId: adId, stream: bundle.stream, publicKey: adKey.publicKey };
     seal(adWriter!, { ...admissionRoots, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adWriterToken } });
     seal(adReader!, { ...admissionRoots, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adReaderToken } });
     cli('pq', 'execution-admission', 'init', adConfig!, '--json');
+    if (mode === 'v2-capacity-boundary') {
+      const fixtureClaim = (i: number) => ({ ...scopes[0]!, operationKey: hash({ fixture: i }), requestDigest: hash({ workload: i }), executionId: randomUUID() });
+      const legacy = executionAdmissionTransaction({ db: adProvision.db, roots: admissionRoots, scopes },
+        fixtureClaim(0), undefined, adKey.privateKey).receipt!;
+      const migrationReceiptFile = join(ad, 'externally-retained-v1-receipt.json'), db = join(ad, 'admission-v2.sqlite');
+      seal(migrationReceiptFile, legacy);
+      seal(adConfig!, { ...adProvision, db, v2: { migrationReceiptFile } });
+      const migrated = cli('pq', 'execution-admission', 'migrate-v2', adConfig!, adProvision.db, '--json');
+      const migrationDigest = migrated.migrationDigest as string;
+      expect(migrated).toMatchObject({ ok: true, sequence: 1 });
+      const seed = openExecutionAdmissionV2({ db, roots: admissionRoots, scopes, expectedMigrationDigest: migrationDigest,
+        migrationFloor: { sequence: 1, digest: executionAdmissionReceiptDigest(legacy) } }, adKey.privateKey);
+      try {
+        for (let i = 1; i <= 510; i++) expect(seed.decide(fixtureClaim(i), undefined, true).disposition).toBe('new');
+        expect(seed.status()).toMatchObject({ sequence: 511, sealedSegments: 0 });
+      } finally { seed.close(); }
+      seal(adConfig!, { ...adProvision, db, v2: { migrationReceiptFile, migrationDigest } });
+      seal(adWriter!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adWriterToken } });
+      seal(adReader!, { ...admissionRoots, migrationDigest, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adReaderToken } });
+    }
     const peer = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'start', adConfig!, '--json']);
     children.push(peer);
     await new Promise<void>((resolve, reject) => {
@@ -233,7 +257,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       return child;
     };
     let gateway: ChildProcess | undefined;
-    if (mode === 'live-recovery') await startGateway();
+    if (mode !== 'restart-after-SIGKILL') await startGateway();
     else gateway = await startStrictGateway();
     const before = join(dir, 'before-independent.sqlite');
     copyFileSync(evidenceFile, before);
@@ -245,6 +269,7 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     expect(outcomes.some(r => r.status === 202 || r.status === 429)).toBe(true);
     const initialExecutionId = outcomes.find(r => r.ok && r.status === 200)!.headers.get('sigilrail-execution-id');
     expect(initialExecutionId).toBeTruthy();
+    if (mode === 'v2-capacity-boundary') expect(journal.admissionFloor()?.sequence).toBe(512);
     await until(async () => graphqlCalls, n => n === 1);
     expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
     expect((await fetchExecutionWitnessHead(reader!, genesis)).payload.sequence).toBe(3); // the operation stayed unanchored
@@ -270,9 +295,14 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
     expect(duplicate.status).toBe(202);
     expect(await duplicate.json()).toMatchObject({ executionId: initialExecutionId, duplicate: true, retryable: false });
     expect((await (await make('inventory-connect-v2', args, randomUUID()))()).status).toBe(200);
+    if (mode === 'v2-capacity-boundary') {
+      expect(journal.admissionFloor()?.sequence).toBe(513);
+      expect((await (await make('inventory-connect-v2', args, randomUUID()))()).status).toBe(200);
+      expect(journal.admissionFloor()?.sequence).toBe(514);
+    }
     expect(graphqlCalls).toBe(1);
     expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
-    await until(async () => calls, n => n === 2);
+    await until(async () => calls, n => n === (mode === 'v2-capacity-boundary' ? 3 : 2));
     if (gateway) await stop(gateway);
   }, 50_000);
 });

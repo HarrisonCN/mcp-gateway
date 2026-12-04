@@ -40,7 +40,7 @@ function noSidecar(path: string) {
 }
 
 /** Copy one stable bounded artifact by descriptor. SQLite will only open the private copy, never the source. */
-function readDetachedArchive(file: string): Buffer {
+export function readDetachedArchive(file: string): Buffer {
   if (typeof process.getuid !== 'function' || process.platform === 'win32' || !file.trim() || file.trim() === ':memory:') {
     throw new Error('Unsupported or invalid archive file');
   }

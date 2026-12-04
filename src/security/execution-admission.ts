@@ -9,7 +9,9 @@ import { trustId, trustTime, trustVersion } from './trust-store.js';
 import { digestHex, hash } from './witness-v2.js';
 
 export const MAX_ADMISSIONS = 512;
+export const MAX_V2_ADMISSIONS = MAX_ADMISSIONS + 4 * 512;
 export const MAX_DB_BYTES = 8 * 1024 * 1024;
+const FROZEN_V1 = 14701;
 const MAX_FRESH_SKEW = 5_000;
 const DDL = `CREATE TABLE admissions (seq INTEGER PRIMARY KEY CHECK(seq BETWEEN 0 AND 512),
 operation_key TEXT NOT NULL UNIQUE CHECK(length(operation_key) IN (0,64)),
@@ -29,38 +31,53 @@ const receiptBody = executionAdmissionClaim.extend({
   format: z.literal(1), witnessId: trustId, sequence: trustVersion.max(MAX_ADMISSIONS),
   previousReceiptDigest: digestHex.nullable(), observedAt: trustTime,
 }).strict();
+export const executionAdmissionFloorV2 = executionAdmissionFloor.extend({ sequence: trustVersion.max(MAX_V2_ADMISSIONS) });
+const receiptBodyV2 = receiptBody.extend({
+  format: z.literal(2), sequence: trustVersion.max(MAX_V2_ADMISSIONS),
+  migrationDigest: digestHex, sealedSegmentDigest: digestHex.nullable(),
+}).strict();
 const signature = z.object({ alg: z.literal('ed25519+ml-dsa-65'), ed25519: z.string().max(88), mldsa: z.string().max(4412) }).strict();
 const receipt = z.object({ payload: receiptBody, signature }).strict();
+const receiptV2 = z.object({ payload: receiptBodyV2, signature }).strict();
+const anyReceipt = z.union([receipt, receiptV2]);
 const responseBody = z.object({
   format: z.literal(1), nonce: executionAdmissionNonce, request: digestHex,
   kind: z.enum(['claim', 'lookup']), disposition: z.enum(['new', 'historical', 'unknown']),
   receiptDigest: digestHex.nullable(), observedAt: trustTime,
 }).strict();
+const responseBodyV2 = responseBody.extend({ format: z.literal(2), migrationDigest: digestHex }).strict();
+const responseV2 = z.object({ receipt: anyReceipt.nullable(), activation: z.object({ payload: responseBodyV2, signature }).strict() }).strict();
 const response = z.object({ receipt: receipt.nullable(), activation: z.object({ payload: responseBody, signature }).strict() }).strict();
 export type ExecutionAdmissionScope = z.infer<typeof executionAdmissionScope>;
 export type ExecutionAdmissionClaim = z.infer<typeof executionAdmissionClaim>;
 export type ExecutionAdmissionLookup = z.infer<typeof executionAdmissionLookup>;
 export type ExecutionAdmissionFloor = z.infer<typeof executionAdmissionFloor>;
-export type ExecutionAdmissionReceipt = z.infer<typeof receipt>;
+export type ExecutionAdmissionReceipt = z.infer<typeof anyReceipt>;
+export type ExecutionAdmissionReceiptV2Body = z.infer<typeof receiptBodyV2>;
 export type ExecutionAdmissionResult = { receipt: ExecutionAdmissionReceipt; disposition: 'new' | 'historical' };
-type Decision = { receipt: ExecutionAdmissionReceipt | null; disposition: 'new' | 'historical' | 'unknown' };
+export type ExecutionAdmissionDecision = { receipt: ExecutionAdmissionReceipt | null; disposition: 'new' | 'historical' | 'unknown' };
 export type ExecutionAdmissionRoots = { witnessId: string; stream: string; publicKey: HybridPublicKey };
 export type ExecutionAdmissionStore = { db: string; roots: ExecutionAdmissionRoots; scopes: readonly ExecutionAdmissionScope[]; retainedFloor?: Readonly<ExecutionAdmissionFloor> };
 export class ExecutionAdmissionConflict extends Error {}
-const signedReceipt = (input: z.infer<typeof receiptBody>) => 'sigilrail-execution-admission-receipt:v1\n' + canonical(input);
-const signedResponse = (input: z.infer<typeof responseBody>) => 'sigilrail-execution-admission-response:v1\n' + canonical(input);
-export const executionAdmissionReceiptDigest = (r: ExecutionAdmissionReceipt): string => hash(receipt.parse(r));
+const signedReceipt = (input: ExecutionAdmissionReceipt['payload']) => 'sigilrail-execution-admission-receipt:v' + input.format + '\n' + canonical(input);
+const signedResponse = (input: z.infer<typeof responseBody> | z.infer<typeof responseBodyV2>) => 'sigilrail-execution-admission-response:v' + input.format + '\n' + canonical(input);
+export const executionAdmissionReceiptDigest = (r: ExecutionAdmissionReceipt): string => hash(anyReceipt.parse(r));
 const queryHash = (input: ExecutionAdmissionClaim | ExecutionAdmissionLookup, floor?: ExecutionAdmissionFloor) =>
   hash({ input, floor: floor ?? null });
 
-export function verifyExecutionAdmissionReceipt(input: unknown, roots: ExecutionAdmissionRoots): ExecutionAdmissionReceipt {
-  const r = receipt.parse(input);
+export function verifyExecutionAdmissionReceipt(input: unknown, roots: ExecutionAdmissionRoots, format: 1 | 2 = 1): ExecutionAdmissionReceipt {
+  const r = (format === 1 ? receipt : anyReceipt).parse(input);
   if (r.payload.witnessId !== roots.witnessId || r.payload.stream !== roots.stream || roots.publicKey.mldsa.alg !== 'ml-dsa-65' ||
     !hybridVerify(roots.publicKey, signedReceipt(r.payload), r.signature, 'native').ok) throw new Error('Invalid admission receipt');
   return r;
 }
 
-const owner = (x: ExecutionAdmissionLookup) => ({
+export function issueExecutionAdmissionReceiptV2(input: ExecutionAdmissionReceiptV2Body, roots: ExecutionAdmissionRoots, key: HybridPrivateKey) {
+  const payload = receiptBodyV2.parse(input);
+  return verifyExecutionAdmissionReceipt({ payload, signature: hybridSign(key, signedReceipt(payload), 'native') }, roots, 2);
+}
+
+export const executionAdmissionOwner = (x: ExecutionAdmissionLookup) => ({
   stream: x.stream, domain: x.domain, tenant: x.tenant, subject: x.subject, workload: x.workload,
   operation: x.operation, operationKey: x.operationKey,
 });
@@ -71,41 +88,42 @@ const scopedOwner = ({ protocol: _protocol, ...rest }: ExecutionAdmissionScope) 
 const lookupScope = ({ operationKey: _key, ...rest }: ExecutionAdmissionLookup) => rest;
 
 export function verifyExecutionAdmissionResponse(input: unknown, roots: ExecutionAdmissionRoots, nonce: string,
-  kind: 'claim' | 'lookup', q: ExecutionAdmissionClaim | ExecutionAdmissionLookup, floor?: ExecutionAdmissionFloor): Decision {
+  kind: 'claim' | 'lookup', q: ExecutionAdmissionClaim | ExecutionAdmissionLookup, floor?: ExecutionAdmissionFloor, format: 1 | 2 = 1, migrationDigest?: string): ExecutionAdmissionDecision {
   executionAdmissionNonce.parse(nonce);
-  const dec = response.parse(input);
+  const dec = (format === 1 ? response : responseV2).parse(input);
   const a = dec.activation.payload;
-  const r = dec.receipt ? verifyExecutionAdmissionReceipt(dec.receipt, roots) : null;
-  if (a.nonce !== nonce || a.kind !== kind || q.stream !== roots.stream || a.request !== queryHash(q, floor) ||
+  const r = dec.receipt ? verifyExecutionAdmissionReceipt(dec.receipt, roots, format) : null;
+  if ((a.format === 2 && (a.migrationDigest !== migrationDigest || (r?.payload.format === 2 && r.payload.migrationDigest !== migrationDigest))) ||
+    a.nonce !== nonce || a.kind !== kind || q.stream !== roots.stream || a.request !== queryHash(q, floor) ||
     a.receiptDigest !== (r ? executionAdmissionReceiptDigest(r) : null) || Math.abs(Date.now() - a.observedAt) > MAX_FRESH_SKEW ||
     !hybridVerify(roots.publicKey, signedResponse(a), dec.activation.signature, 'native').ok ||
-    (r && (a.observedAt < r.payload.observedAt || canonical(owner(r.payload)) !== canonical(owner(q)))) ||
+    (r && (a.observedAt < r.payload.observedAt || canonical(executionAdmissionOwner(r.payload)) !== canonical(executionAdmissionOwner(q)))) ||
     (a.disposition === 'unknown' && (kind !== 'lookup' || r !== null)) ||
     (a.disposition !== 'unknown' && !r) || (kind === 'lookup' && a.disposition === 'new')) throw new Error('Invalid admission response');
   if (kind === 'claim') {
     const claim = executionAdmissionClaim.parse(q);
     if (!r || r.payload.protocol !== claim.protocol || r.payload.requestDigest !== claim.requestDigest ||
-      (a.disposition === 'new' && (r.payload.executionId !== claim.executionId || r.payload.sequence <= (floor?.sequence ?? 0)))) {
+      (a.disposition === 'new' && (r.payload.format !== format || r.payload.executionId !== claim.executionId || r.payload.sequence <= (floor?.sequence ?? 0)))) {
       throw new Error('Admission response does not match the authorized claim');
     }
   }
   return { receipt: r, disposition: a.disposition };
 }
 
-export function attestExecutionAdmission(roots: ExecutionAdmissionRoots, key: HybridPrivateKey, decision: Decision,
-  nonce: string, kind: 'claim' | 'lookup', q: ExecutionAdmissionClaim | ExecutionAdmissionLookup, floor?: ExecutionAdmissionFloor) {
-  const payload = responseBody.parse({ format: 1, nonce, kind, disposition: decision.disposition, request: queryHash(q, floor),
+export function attestExecutionAdmission(roots: ExecutionAdmissionRoots, key: HybridPrivateKey, decision: ExecutionAdmissionDecision,
+  nonce: string, kind: 'claim' | 'lookup', q: ExecutionAdmissionClaim | ExecutionAdmissionLookup, floor?: ExecutionAdmissionFloor, format: 1 | 2 = 1, migrationDigest?: string) {
+  const payload = (format === 1 ? responseBody : responseBodyV2).parse({ format, ...(format === 2 ? { migrationDigest } : {}), nonce, kind, disposition: decision.disposition, request: queryHash(q, floor),
     receiptDigest: decision.receipt ? executionAdmissionReceiptDigest(decision.receipt) : null, observedAt: Date.now() });
-  const result = response.parse({ receipt: decision.receipt, activation: { payload, signature: hybridSign(key, signedResponse(payload), 'native') } });
-  verifyExecutionAdmissionResponse(result, roots, nonce, kind, q, floor);
+  const result = (format === 1 ? response : responseV2).parse({ receipt: decision.receipt, activation: { payload, signature: hybridSign(key, signedResponse(payload), 'native') } });
+  verifyExecutionAdmissionResponse(result, roots, nonce, kind, q, floor, format, migrationDigest);
   return result;
 }
 
-function allowed(cfg: ExecutionAdmissionStore, input: ExecutionAdmissionClaim | ExecutionAdmissionLookup): boolean {
+export function admissionScopeAllowed(cfg: ExecutionAdmissionStore, input: ExecutionAdmissionClaim | ExecutionAdmissionLookup): boolean {
   return cfg.roots.stream === input.stream && cfg.scopes.some(rule => 'protocol' in input
     ? canonical(rule) === canonical(claimScope(input)) : canonical(scopedOwner(rule)) === canonical(lookupScope(input)));
 }
-function storageRoot(cfg: ExecutionAdmissionStore) {
+export function admissionV1Root(cfg: ExecutionAdmissionStore) {
   const scopes = cfg.scopes.map(rule => {
     const s = executionAdmissionScope.parse(rule);
     if (s.stream !== cfg.roots.stream) throw new Error('Admission scope crosses stream');
@@ -145,14 +163,14 @@ function countHead(db: SqliteDatabase, cfg: ExecutionAdmissionStore): number {
   const root = db.prepare('SELECT operation_key, evidence FROM admissions WHERE seq = 0 AND length(CAST(evidence AS BLOB)) = 64').all()[0];
   const count = db.prepare('SELECT MAX(seq) AS latest, COUNT(*) AS n FROM admissions').all()[0];
   const latest = count?.latest;
-  if (root?.operation_key !== '' || root?.evidence !== storageRoot(cfg) || typeof latest !== 'number' || latest < 0 ||
+  if (root?.operation_key !== '' || root?.evidence !== admissionV1Root(cfg) || typeof latest !== 'number' || latest < 0 ||
     latest > MAX_ADMISSIONS || count?.n !== latest + 1) throw new Error('Admission history or roots unavailable');
   return latest;
 }
 function decodeRow(row: Record<string, unknown> | undefined, cfg: ExecutionAdmissionStore): ExecutionAdmissionReceipt {
   if (typeof row?.evidence !== 'string') throw new Error('Missing admission evidence');
   const r = verifyExecutionAdmissionReceipt(JSON.parse(row.evidence), cfg.roots);
-  if (row.seq !== r.payload.sequence || row.operation_key !== r.payload.operationKey || !allowed(cfg, r.payload)) {
+  if (row.seq !== r.payload.sequence || row.operation_key !== r.payload.operationKey || !admissionScopeAllowed(cfg, r.payload)) {
     throw new Error('Admission row binding mismatch');
   }
   return r;
@@ -173,7 +191,7 @@ function requireRetainedFloor(cfg: ExecutionAdmissionStore, latest: number, read
 
 export function initializeExecutionAdmission(cfg: ExecutionAdmissionStore) {
   if (cfg.retainedFloor) throw new Error('Cannot initialize a store with retained admission history');
-  const binding = storageRoot(cfg);
+  const binding = admissionV1Root(cfg);
   const db = open(cfg.db, true);
   try {
     db.exec('BEGIN IMMEDIATE');
@@ -183,23 +201,25 @@ export function initializeExecutionAdmission(cfg: ExecutionAdmissionStore) {
   } finally { db.close(); }
 }
 
-export function inspectExecutionAdmission(cfg: ExecutionAdmissionStore, expectedFloor?: ExecutionAdmissionFloor) {
+export function readExecutionAdmissionV1History(cfg: ExecutionAdmissionStore, expectedFloor?: ExecutionAdmissionFloor, freeze = false) {
   if (expectedFloor && cfg.retainedFloor) throw new Error('Conflicting independent floor inputs');
   if (expectedFloor) cfg = { ...cfg, retainedFloor: expectedFloor };
 
-  const db = open(cfg.db, false, true);
+  const db = open(cfg.db, false, !freeze);
   try {
-    db.exec('BEGIN');
+    db.exec(freeze ? 'BEGIN IMMEDIATE' : 'BEGIN');
     const latest = countHead(db, cfg);
     let predecessor: ExecutionAdmissionReceipt | undefined;
     let retainedReceipt: ExecutionAdmissionReceipt | undefined;
     const rows = db.prepare(`SELECT ${rowFields} FROM admissions WHERE seq > 0 ORDER BY seq LIMIT ?`).all(MAX_ADMISSIONS + 1);
     if (rows.length !== latest) throw new Error('Admission history is incomplete');
+    const receipts: ExecutionAdmissionReceipt[] = [];
     for (const row of rows) {
       const r = decodeRow(row, cfg);
       if (r.payload.sequence !== (predecessor?.payload.sequence ?? 0) + 1 ||
         r.payload.previousReceiptDigest !== (predecessor ? executionAdmissionReceiptDigest(predecessor) : null) ||
         r.payload.observedAt < (predecessor?.payload.observedAt ?? 0)) throw new Error('Broken admission receipt history');
+      receipts.push(r);
       predecessor = r;
       if (r.payload.sequence === cfg.retainedFloor?.sequence) retainedReceipt = r;
     }
@@ -207,21 +227,34 @@ export function inspectExecutionAdmission(cfg: ExecutionAdmissionStore, expected
       if (!retainedReceipt) throw new ExecutionAdmissionFloorError('different-history');
       return retainedReceipt;
     });
+    const version = db.prepare('PRAGMA user_version').all()[0]?.user_version;
+    if (version !== 0 && version !== FROZEN_V1) throw new Error('Unknown V1 storage state');
+    if (freeze) {
+      if (!cfg.retainedFloor || cfg.retainedFloor.sequence !== latest) throw new Error('Freeze requires an independently retained terminal V1 receipt');
+      db.exec('PRAGMA user_version = ' + FROZEN_V1);
+    }
     db.exec('COMMIT');
-    return { stream: cfg.roots.stream, sequence: latest, receiptDigest: predecessor ? executionAdmissionReceiptDigest(predecessor) : null };
+    return { stream: cfg.roots.stream, sequence: latest, receiptDigest: predecessor ? executionAdmissionReceiptDigest(predecessor) : null, receipts,
+      frozen: freeze || version === FROZEN_V1 };
   } finally { db.close(); }
+}
+
+export function inspectExecutionAdmission(cfg: ExecutionAdmissionStore, expectedFloor?: ExecutionAdmissionFloor) {
+  const { receipts: _receipts, frozen: _frozen, ...head } = readExecutionAdmissionV1History(cfg, expectedFloor);
+  return head;
 }
 
 /** Commit eligibility before returning new. Neither a read nor an exact retry can reactivate an operation. */
 export function executionAdmissionTransaction(cfg: ExecutionAdmissionStore, input: ExecutionAdmissionClaim | ExecutionAdmissionLookup,
-  floorInput?: ExecutionAdmissionFloor, signingKey?: HybridPrivateKey): Decision {
+  floorInput?: ExecutionAdmissionFloor, signingKey?: HybridPrivateKey): ExecutionAdmissionDecision {
   const claim = signingKey ? executionAdmissionClaim.parse(input) : undefined;
   const q = claim ?? executionAdmissionLookup.parse(input);
   const floor = floorInput === undefined ? undefined : executionAdmissionFloor.parse(floorInput);
-  if (!allowed(cfg, q)) throw new ExecutionAdmissionConflict('Admission scope refused');
+  if (!admissionScopeAllowed(cfg, q)) throw new ExecutionAdmissionConflict('Admission scope refused');
   const db = open(cfg.db, false);
   try {
     db.exec(signingKey ? 'BEGIN IMMEDIATE' : 'BEGIN');
+    if (signingKey && db.prepare('PRAGMA user_version').all()[0]?.user_version !== 0) throw new Error('Admission V1 writes are frozen');
     const latest = countHead(db, cfg);
     const read = db.prepare(`SELECT ${rowFields} FROM admissions WHERE seq = ?`);
     requireRetainedFloor(cfg, latest, seq => decodeRow(read.all(seq)[0], cfg));
@@ -233,7 +266,7 @@ export function executionAdmissionTransaction(cfg: ExecutionAdmissionStore, inpu
     const found = db.prepare(`SELECT ${rowFields} FROM admissions WHERE operation_key = ?`).all(q.operationKey)[0];
     if (found) {
       const previous = decodeRow(found, cfg);
-      if (canonical(owner(previous.payload)) !== canonical(owner(q)) ||
+      if (canonical(executionAdmissionOwner(previous.payload)) !== canonical(executionAdmissionOwner(q)) ||
         (claim && (previous.payload.requestDigest !== claim.requestDigest || previous.payload.protocol !== claim.protocol))) {
         throw new ExecutionAdmissionConflict('Admission commitment is already bound');
       }
