@@ -8,7 +8,7 @@ Status: **experimental**, opt-in. A successful independent Witness V2 publicatio
 |---|---|---|
 | Hybrid freshness observation | `src/security/trust-freshness.ts`; real TLS and hybrid verification in `test/runtime-trust-phase8.test.ts` | `sigilrail-trust-freshness:v1` binds nonce, Authority, Witness and signing key version, epoch, trust domain, store, policy digest, revision, receipt, snapshot and times. The policy digest describes Witness policy, not Gateway business authorization. |
 | Authority release confirmation | `GET /v2/published`, read credential, checks existing durable evidence | Unlike the earlier `/v2/current`, this replica endpoint does not publish or advance the Authority state. Both services must agree. |
-| Persistent replica floor | Protected SQLite, private per-Gateway path, prepared statements and transactional update | Up to four contiguous successors per reconciliation. Larger gaps require independent operator re-provisioning. Trusted POSIX local storage, not Windows, shared storage or consensus. |
+| Persistent replica floor | Protected SQLite, private per-Gateway path, prepared statements and transactional update | Up to four contiguous successors per refresh. Larger gaps are verified over multiple refreshes, while authorization stays disabled. Trusted POSIX local storage, not Windows, shared storage or consensus. |
 | Runtime integrated | Direct REST tool invocation and MCP tool RPC through the HTTP endpoint, including existing sessions; checks before local response, routing completion and each upstream dispatch | Requires the existing authorization path plus an authenticated API-key binding. Internal, delegated, replay and inbound peer tool calls through this invoker fail closed when enabled; outbound federation fallback and the invoker cache are bypassed. |
 | Independent qualification | Not performed | No production assurance claim. No new FIPS 140-3 certification or PQ TLS claim. |
 
@@ -28,3 +28,10 @@ The client uses one background reconciliation at a time, two independently pinne
 `node node_modules/vitest/vitest.mjs run test/runtime-trust-phase8.test.ts test/independent-witness-phase7.test.ts test/witness-recovery-phase7.test.ts`
 
 Gate A still requires a genuine uninterrupted 72-hour qualified run. Gate B still requires the fixed-hardware comparison; Gate C still requires independent third-party review. Short local runs and green CI are not substitutes.
+
+
+### Restart-safe catch-up
+
+When the current Authority publication and witnessed head agree on a revision newer than the protected replica floor, the Gateway suspends authorization and checks up to four successor transitions using the existing authenticated history endpoint. It commits the newest validated revision and receipt digest atomically, retaining the prior authorization observation. A process restart resumes from this durable cursor. The cursor is not an authorization lease: even after reaching the same revision, a later refresh must obtain a new nonce-bound Witness observation and match the current Authority head before restoring authorization.
+
+If a history page is missing, mismatched, or unreadable, or either service is unavailable, the replica stays fail-closed and retries with the existing backoff. Do not clear the floor. Restoring both authoritative/witnessed history and every independent pin to the same old state is outside the protected local POSIX deployment boundary. The existing historical capacity limits and independently provisioned bootstrap remain unchanged.
