@@ -58,6 +58,7 @@ type Settings = z.infer<typeof settings>;
 const checkpoint = terminalPin.extend({ observed: trustTime });
 const ddl = 'CREATE TABLE trust_floor (id INTEGER PRIMARY KEY CHECK(id=1), roots TEXT NOT NULL, revision INTEGER NOT NULL, receiptDigest TEXT NOT NULL, observed INTEGER NOT NULL) STRICT';
 const skewMs = 1000;
+const maxHistoryTransitions = 4;
 const readSettings = (file: string): Settings => settings.parse(JSON.parse(protectedText(file, 65536, true)));
 
 function withFloor<T>(cfg: Settings, create: boolean, op: (row: z.infer<typeof checkpoint>, save: (pin: z.infer<typeof checkpoint>) => void) => T): T {
@@ -209,38 +210,56 @@ export class RuntimeTrust {
     const publication = terminalPin.parse(await trustRequest(cfg.authority, '/v2/published', 512));
     const digest = hash(head.receipt);
     if (publication.revision !== head.candidate.snapshot.revision || publication.receiptDigest !== digest ||
-        publication.revision < floor.revision || publication.revision - floor.revision > 4) throw new Error('Unavailable or conflicting replica head');
-    if (publication.revision === floor.revision) {
-      if (digest !== floor.receiptDigest) throw new Error('Replica head changed');
-    } else {
-      let prior: Publication | undefined;
-      for (let revision = floor.revision; revision < publication.revision; revision++) {
-        const historical = historyReply.parse(await trustRequest(cfg.witness, '/v2/history/' + revision, MAX_PUBLICATION + 512));
-        const current = verifyPublication(historical.publication, cfg.roots);
-        if (current.candidate.snapshot.revision !== revision || (!prior && hash(current.receipt) !== floor.receiptDigest)) {
-          throw new Error('Replica history does not match local floor');
-        }
-        if (prior) checkWitnessTransition(prior, current.candidate, cfg.roots);
-        prior = current;
-      }
-      checkWitnessTransition(prior, head.candidate, cfg.roots);
-    }
+        publication.revision < floor.revision) throw new Error('Unavailable or conflicting replica head');
+
     const now = Date.now(), mono = performance.now();
     const observed = verifyFreshness(raw.freshness, head, nonce, cfg.roots, now, skewMs);
     const end = Math.min(began + cfg.maxAgeMs, mono + observed.expires - now - skewMs);
-    if (observed.observed < floor.observed || !this.#clockOk(now, mono) || end <= mono || this.#stopped) {
-      throw new Error('Stale or regressed trust observation');
+    const currentObservation = () => {
+      const wall = Date.now(), monotonic = performance.now();
+      if (observed.observed < floor.observed || !this.#clockOk(wall, monotonic) ||
+          observed.expires <= wall + skewMs || end <= monotonic || this.#stopped) {
+        throw new Error('Stale or regressed trust observation');
+      }
+    };
+    currentObservation();
+
+    const persist = (pin: z.infer<typeof checkpoint>) => withFloor(cfg, false, (latest, save) => {
+      if (hash(latest) !== hash(floor)) throw new Error('Concurrent replica floor update');
+      save(pin);
+    });
+
+    if (publication.revision > floor.revision) {
+      // A newer head is known. Nothing previously authorized stays authorized during catch-up.
+      this.#lease = undefined;
+      const historical = async (revision: number): Promise<Publication> => {
+        const response = historyReply.parse(await trustRequest(cfg.witness, '/v2/history/' + revision, MAX_PUBLICATION + 512));
+        const entry = verifyPublication(response.publication, cfg.roots);
+        if (entry.candidate.snapshot.revision !== revision) throw new Error('Unexpected replica history revision');
+        return entry;
+      };
+      let prior = await historical(floor.revision);
+      if (hash(prior.receipt) !== floor.receiptDigest) throw new Error('Replica history does not match local floor');
+      const limit = Math.min(floor.revision + maxHistoryTransitions, publication.revision);
+      for (let revision = floor.revision + 1; revision <= limit; revision++) {
+        const current = revision === publication.revision ? head : await historical(revision);
+        checkWitnessTransition(prior, current.candidate, cfg.roots);
+        prior = current;
+      }
+      currentObservation();
+      // This is a continuity cursor, NOT an authorization lease or a newer freshness observation.
+      // Even if it reached the head, authorize only in a later pass with a fresh nonce and current publication.
+      persist({ revision: limit, receiptDigest: hash(prior.receipt), observed: floor.observed });
+      return;
     }
+    if (digest !== floor.receiptDigest) throw new Error('Replica head changed');
     const keys = new Map<string, Reference>();
     for (const k of head.candidate.snapshot.keys) {
       if (k.domain === cfg.roots.domain && (k.purpose === 'agent-identity' || k.purpose === 'workload-identity' || k.purpose === 'audit-signer')) {
         keys.set(JSON.stringify([k.purpose, k.tenant, k.subject, k.keyId, k.keyVersion]), k);
       }
     }
-    withFloor(cfg, false, (latest, save) => {
-      if (hash(latest) !== hash(floor)) throw new Error('Concurrent replica floor update');
-      save({ ...publication, observed: observed.observed });
-    });
+    persist({ ...publication, observed: observed.observed });
     this.#lease = { revision: publication.revision, end, keys };
   }
 }
