@@ -3,6 +3,7 @@ import { authorize, clientPrincipal } from '../auth/authorizer.js';
 import { evaluatePolicy } from '../policy/tool-policy.js';
 import { hash } from '../security/witness-v2.js';
 import { ExecutionScheduler } from '../runtime/execution-scheduler.js';
+import { EMPTY_EXECUTION_OBSERVATION, executionOutcome, recordExecutionObservation, type ExecutionObservationEvent } from '../runtime/execution-observation.js';
 import { challengeInput, statusArguments, statusChallengeInput, workloadArgumentsDigest, workloadCall, workloadOperationRequest, WorkloadProofs } from '../security/workload-proof.js';
 import { WorkloadAuditAdmissionRefused, workloadOperationKey, type WorkloadExecutionJournal } from '../security/workload-execution-journal.js';
 import { executionAdmissionReceiptDigest } from '../security/execution-admission.js';
@@ -141,7 +142,6 @@ export async function callApiUpstream(cfg: GatewayConfig, tool: string, args: Re
   return invokeApiUpstream(cfg, tool, args, fetchImpl);
 }
 
-type UpstreamObservation = 'attempted' | 'response-observed' | 'application-failure' | 'application-partial' | 'protocol-invalid';
 type CallFailure = (code: string, message: string, details?: unknown) => CallOutcome;
 const jsonObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const onlyFields = (value: Record<string, unknown>, names: readonly string[]) => Object.keys(value).every(key => names.includes(key));
@@ -172,7 +172,7 @@ function graphQLError(value: unknown): boolean {
 
 async function parseWitnessedUpstreamResponse(
   res: Response, protocol: Registered['protocol'], fail: CallFailure, success: (value: unknown) => CallOutcome,
-  observe: (state: UpstreamObservation) => void,
+  observe: (state: ExecutionObservationEvent) => void,
 ): Promise<CallOutcome> {
   const unknownHttp = () => fail('http_' + res.status, 'Upstream HTTP status did not establish an application outcome');
   const invalid = (code = 'invalid_response') => {
@@ -233,7 +233,7 @@ async function parseWitnessedUpstreamResponse(
 }
 
 async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<string, unknown>, fetchImpl: typeof fetch,
-  authorizeDispatch?: Gate, cancellation?: AbortSignal, observe?: (state: UpstreamObservation) => void,
+  authorizeDispatch?: Gate, cancellation?: AbortSignal, observe?: (state: ExecutionObservationEvent) => void,
   prepareDispatch?: PreDispatch): Promise<CallOutcome | undefined> {
   const registered = resolveOperation(cfg, tool);
   if (!registered) return undefined;
@@ -423,9 +423,7 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     res.once('close', disconnected);
     const journal = ctx.workloadEvidence;
     let intent: ReturnType<NonNullable<typeof journal>['begin']> | undefined;
-    let attempted = false;
-    let responseObserved = false;
-    let applicationObservation: 'failure' | 'partial' | 'invalid' | undefined;
+    let observation = EMPTY_EXECUTION_OBSERVATION;
     const admission: { result?: Exclude<ReturnType<WorkloadExecutionJournal['admit']>, { state: 'new' }> } = {};
     let evidenceUnavailable = false;
     let auditUnavailable = false;
@@ -536,13 +534,11 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
           }
           // No asynchronous gap after final policy, trust and audit checks.
           return !controller.signal.aborted && permitted() ? undefined : 'workload-not-authorized';
-        }, controller.signal, state => {
-          if (state === 'attempted') attempted = true;
-          else if (state === 'response-observed') responseObserved = true;
-          else applicationObservation = state === 'application-failure' ? 'failure' : state === 'application-partial' ? 'partial' : 'invalid';
+        }, controller.signal, event => {
+          observation = recordExecutionObservation(observation, event);
         }, prepareIndependent));
       const out = result.admitted ? result.value : undefined;
-      const state = !attempted ? 'not-dispatched' : responseObserved ? 'upstream-response-observed' : 'outcome-unknown';
+      const { state, applicationObservation, externalOutcome } = executionOutcome(observation);
       if (journal && intent) {
         try { journal.finish(intent, state, out?.success === true, applicationObservation ?? false); }
         catch { evidenceUnavailable = true; }
@@ -581,14 +577,14 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
         error: 'workload-audit-ineligible', ...evidence, externalOutcome: 'not-dispatched',
       });
       if (evidenceUnavailable) return void res.status(503).json({
-        error: attempted ? 'workload-evidence-commit-failed' : 'workload-intent-unavailable',
-        ...evidence, evidence: 'incomplete', externalOutcome: attempted ? 'unknown' : 'not-dispatched',
+        error: observation.attempted ? 'workload-evidence-commit-failed' : 'workload-intent-unavailable',
+        ...evidence, evidence: 'incomplete', externalOutcome,
       });
       if (!result.admitted) return void res.status(result.reason === 'busy' ? 429 : 403).json({
         error: result.reason === 'busy' ? 'workload-queue-full' : 'workload-expired-or-cancelled', ...evidence,
       });
       if (!out || (!out.success && out.error.code === 'dispatch_denied')) return void res.status(403).json({ error: 'workload-not-authorized', ...evidence });
-      if (!out.success) return void res.status(502).json({ error: 'workload-upstream-failed', ...evidence, ...(applicationObservation ? { applicationObservation } : {}), externalOutcome: attempted ? 'unknown' : 'not-dispatched' });
+      if (!out.success) return void res.status(502).json({ error: 'workload-upstream-failed', ...evidence, ...(applicationObservation ? { applicationObservation } : {}), externalOutcome });
       res.json({ success: true, result: out.result });
     } finally {
       res.off('close', disconnected);
