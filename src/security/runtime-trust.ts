@@ -37,9 +37,11 @@ const workload = z.union([
 ]);
 export type WorkloadBinding = Readonly<z.infer<typeof workload>>;
 const auditSigner = z.object({ subject: trustId, keyId: trustId, keyVersion: trustVersion, keyFile: trustPath }).strict();
+const auditContinuity = z.object({ readerFile: trustPath, retainedReceiptFile: trustPath.optional() }).strict();
 const settings = z.object({ roots: witnessRoots, authority: localEndpoint, witness: localEndpoint,
   floorDb: trustPath, initialPin: terminalPin, maxAgeMs: z.number().int().min(3000).max(freshnessLifetimeMs),
-  auditSigner: auditSigner.optional(), workloadEvidenceStream: executionUuid.optional(), bindings: z.array(binding).max(256), workloadIdentity: z.object({ audience: trustId, bindings: z.array(workload).min(1).max(32) }).strict().optional() }).strict().superRefine((s, ctx) => {
+  auditSigner: auditSigner.optional(), workloadEvidenceStream: executionUuid.optional(),
+  workloadAuditContinuity: auditContinuity.optional(), bindings: z.array(binding).max(256), workloadIdentity: z.object({ audience: trustId, bindings: z.array(workload).min(1).max(32) }).strict().optional() }).strict().superRefine((s, ctx) => {
   const workloads = s.workloadIdentity?.bindings ?? [];
   const tenantByTarget = new Map<string, string>();
   let conflictingTarget = false;
@@ -48,7 +50,7 @@ const settings = z.object({ roots: witnessRoots, authority: localEndpoint, witne
     if (tenant !== undefined && tenant !== w.tenant) conflictingTarget = true;
     tenantByTarget.set(w.target, w.tenant);
   }
-  if (((s.auditSigner || s.workloadEvidenceStream) && !s.workloadIdentity) || conflictingTarget || (!s.bindings.length && !workloads.length) || new Set(workloads.map(w => w.id)).size !== workloads.length ||
+  if ((s.workloadAuditContinuity && !s.workloadEvidenceStream) || ((s.auditSigner || s.workloadEvidenceStream) && !s.workloadIdentity) || conflictingTarget || (!s.bindings.length && !workloads.length) || new Set(workloads.map(w => w.id)).size !== workloads.length ||
       s.initialPin.revision < s.roots.terminal.revision || s.authority.port === s.witness.port ||
       new Set(s.bindings.map(b => JSON.stringify([b.client, b.tenant]))).size !== s.bindings.length) {
     ctx.addIssue({ code: 'custom', message: 'Invalid replica endpoints, bootstrap revision, or duplicate bindings' });
@@ -180,6 +182,7 @@ export class RuntimeTrust {
     return active() === trusted ? checkpoint : undefined;
   }
   get workloadEvidenceStream() { return this.#cfg.workloadEvidenceStream; }
+  workloadAuditContinuity() { return this.#cfg.workloadAuditContinuity ? { ...this.#cfg.workloadAuditContinuity } : undefined; }
   get workloadAuditConfigured() { return this.#cfg.auditSigner !== undefined; }
   #eligible(purpose: 'agent-identity' | 'workload-identity' | 'audit-signer', binding: { tenant: string | null; subject: string; keyId: string; keyVersion: number }) {
     const now = Date.now();

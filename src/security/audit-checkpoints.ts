@@ -34,6 +34,31 @@ type Problem = 'InvalidInput' | 'WrongScope' | 'BrokenCheckpointChain' | 'Invali
   'UnknownSigner' | 'RevokedSigner' | 'CompromisedSigner' | 'InactiveSigner' | 'UntrustedSigningTime' |
   'AnchorMismatch' | 'MissingCheckpoint';
 
+function verifyCheckpointSignature(c: z.infer<typeof checkpoint>, trust: TrustStore, now: number,
+  observedAt?: number, backend?: MlDsaBackendPolicy): Problem | undefined {
+  const p = c.payload;
+  if (p.issuedAt > (observedAt ?? now)) return 'UntrustedSigningTime';
+  const key = trust.resolve({
+    domain: p.domain, subject: p.subject, tenant: p.tenant, purpose: 'audit-signer', keyId: p.keyId, keyVersion: p.keyVersion,
+  }, now, observedAt);
+  if (!key.ok) return key.reason;
+  if (p.algorithm !== key.key.mldsa.alg || !hybridVerify(key.key, message(p), c.signature, backend).ok) return 'InvalidSignature';
+}
+
+/** Check one successor against an independently retained predecessor and the current signer policy. */
+export function verifyAuditCheckpointSuccessor(input: unknown, trust: TrustStore, expected: Context,
+  previous: { sequence: number; digest: string } | undefined, now: number, backend?: MlDsaBackendPolicy): CheckpointV2 {
+  const c = checkpoint.parse(input);
+  const scope = auditContext.parse(expected);
+  if (!trustTime.safeParse(now).success || Object.entries(scope).some(([k, v]) => c.payload[k as keyof Context] !== v)
+    || c.payload.previous !== (previous?.digest ?? null) || c.payload.sequence <= (previous?.sequence ?? 0)) {
+    throw new Error('Invalid audit checkpoint scope or continuity');
+  }
+  const problem = verifyCheckpointSignature(c, trust, now, undefined, backend);
+  if (problem) throw new Error(problem);
+  return c as CheckpointV2; // hybridVerify checked the algorithm against the trusted hybrid key.
+}
+
 /**
  * Verify a standalone v2 checkpoint sequence, not the underlying call records. Anchors must be independent
  * observations obtained through an authenticated channel. The result never certifies completeness of a log.
@@ -63,14 +88,8 @@ export function verifyCheckpointsV2(input: unknown, trust: TrustStore, expected:
     const digest = checkpointDigest(c);
     const w = witness.get(p.sequence);
     if (w && w.digest !== digest) return refuse('AnchorMismatch', p.sequence);
-    if (p.issuedAt > (w?.observedAt ?? now.data)) return refuse('UntrustedSigningTime', p.sequence);
-    const key = trust.resolve({
-      domain: p.domain, subject: p.subject, tenant: p.tenant, purpose: 'audit-signer', keyId: p.keyId, keyVersion: p.keyVersion,
-    }, now.data, w?.observedAt);
-    if (!key.ok) return refuse(key.reason, p.sequence);
-    if (p.algorithm !== key.key.mldsa.alg || !hybridVerify(key.key, message(p), c.signature, options.backend).ok) {
-      return refuse('InvalidSignature', p.sequence);
-    }
+    const problem = verifyCheckpointSignature(c, trust, now.data, w?.observedAt, options.backend);
+    if (problem) return refuse(problem, p.sequence);
     if (w) {
       witness.delete(p.sequence);
       anchoredThrough = p.sequence;

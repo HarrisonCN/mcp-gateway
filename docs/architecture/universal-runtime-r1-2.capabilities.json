@@ -53,12 +53,12 @@
         "src/security/runtime-trust.ts"
       ],
       "entry": "/api/v1/workload/api-upstreams/call",
-      "boundary": "Opt-in local execution chain and V2 checkpoint signatures by current audit-signer; independent witness absent",
+      "boundary": "Opt-in local execution chain and V2 checkpoint signatures by current audit-signer; operator-driven independent anchoring is separate",
       "test": "test/workload-connect-ix.test.ts",
       "limitations": [
         "Experimental",
         "Unsigned tail and completeness unknown",
-        "No independent audit witness or rollback guarantee"
+        "No automatic publication or continuous runtime witness-tail enforcement"
       ]
     },
     {
@@ -114,6 +114,25 @@
       "limitations": [
         "Local, not distributed or exactly-once. Restored backups need a separately verified continuity policy.",
         "Application status is observed by the adapter, not an external business proof."
+      ]
+    },
+    {
+      "id": "independent-execution-audit-witness",
+      "status": "Integration Verified",
+      "entry": "pq execution-witness and pq audit verify-workload; optional Gateway startup guard",
+      "source": [
+        "src/security/execution-witness.ts",
+        "src/security/execution-witness-service.ts",
+        "src/gateway/index.ts"
+      ],
+      "boundary": "Separate pinned HTTPS process verifies Audit V2 checkpoints, persists one successor, and signs a nonce-bound independent head; startup refuses a missing or conflicting witnessed prefix",
+      "test": [
+        "test/execution-witness-xiii.test.ts",
+        "test/workload-connect-ix.test.ts"
+      ],
+      "limitations": [
+        "Operator submission only; no continuous runtime witness-tail enforcement.",
+        "Witness storage must be independently controlled; no claim of external business effect, complete tail, live witness-side signer revocation, or production fitness."
       ]
     }
   ]
