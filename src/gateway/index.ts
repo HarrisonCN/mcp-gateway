@@ -304,6 +304,10 @@ export class Gateway {
     if (runtimeTrust?.workloadAudience && this.config.host !== '127.0.0.1') {
       throw new Error('Workload proof ingress requires explicit IPv4 loopback binding');
     }
+    const evidenceFile = this.config.runtimeTrust?.workloadEvidenceFile;
+    if (evidenceFile && !runtimeTrust?.workloadAudience) throw new Error('Workload evidence requires witnessed workload ingress');
+    const workloadEvidence = evidenceFile
+      ? new (await import('../security/workload-execution-journal.js')).WorkloadExecutionJournal(evidenceFile) : undefined;
     this.started = true;
     logger.setLevel(this.config.logLevel ?? 'info');
     this.stateStore = this.options.stateStore ?? createStateStore(this.config.state, this.config.configDir ?? process.cwd());
@@ -641,7 +645,7 @@ export class Gateway {
         isOperator: (req) => this.router!.isOperator(req),
         context: {
           instanceScope: this.instanceScope,
-          workloadTrust: runtimeTrust,
+          workloadTrust: runtimeTrust, workloadEvidence,
           config: () => this.config,
           upstreamTls: () => ({ manager: this.mtls, config: this.gens.current.config }),
           upstreamServers: () => this.registry.getAllServers(),
