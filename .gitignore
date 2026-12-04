@@ -16,3 +16,7 @@ clients/python/build/
 clients/swift/.build/
 clients/swift/Package.resolved
 _site/
+
+# Local-only TypeScript build and transient performance workspaces
+.cache/sigilrail-dev/
+.h1-bench-*/
