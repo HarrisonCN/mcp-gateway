@@ -6,26 +6,58 @@ on:
 
 permissions:
   contents: write
+  checks: read
 
 jobs:
   assets:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
-      - run: npm run build
-      - run: npm pack
-      - name: SBOM (CycloneDX + SPDX, production dependencies)
+      - name: Validate tagged source and release gate
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          V="${{ github.event.release.tag_name }}"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test ! -e dist
+          node scripts/release-gate.mjs "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
+      - run: npm ci
+      - name: Validate release version and prerelease flag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          IS_PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          node --input-type=module <<'JS'
+          import semver from 'semver';
+          import { readFileSync } from 'node:fs';
+          const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
+          const parsed = semver.parse(version);
+          if (!parsed || parsed.version !== version || process.env.RELEASE_TAG !== 'v' + version ||
+              (process.env.IS_PRERELEASE === 'true') !== !!parsed.prerelease.length) {
+            throw new Error('Release tag or prerelease flag does not match the built package');
+          }
+          JS
+      - run: npm run build
+      - run: npm pack --ignore-scripts
+      - name: SBOM (CycloneDX + SPDX, production dependencies)
+        env:
+          V: ${{ github.event.release.tag_name }}
+        run: |
           npm sbom --omit dev --sbom-format cyclonedx > "mcp-gateway-${V#v}.cdx.json"
           npm sbom --omit dev --sbom-format spdx > "mcp-gateway-${V#v}.spdx.json"
           sha256sum ./*.tgz ./*.cdx.json ./*.spdx.json > SHA256SUMS
       - name: Upload package, SBOMs and checksums to release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" ./*.tgz ./*.cdx.json ./*.spdx.json SHA256SUMS --clobber
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" ./*.tgz ./*.cdx.json ./*.spdx.json SHA256SUMS
