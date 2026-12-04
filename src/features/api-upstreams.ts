@@ -149,17 +149,17 @@ const integerAtLeast = (value: unknown, min: number) => typeof value === 'number
 const jsonMedia = /^(application\/(?:json|graphql-response\+json))(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?$/i;
 
 // Connect unary response status/codec rules, not a generic HTTP-to-business-outcome mapping.
-const CONNECT_ERROR_STATUS = new Map([
-  ['canceled', 499], ['unknown', 500], ['invalid_argument', 400], ['deadline_exceeded', 504],
-  ['not_found', 404], ['already_exists', 409], ['permission_denied', 403], ['resource_exhausted', 429],
-  ['failed_precondition', 400], ['aborted', 409], ['out_of_range', 400], ['unimplemented', 501],
-  ['internal', 500], ['unavailable', 503], ['data_loss', 500], ['unauthenticated', 401],
-]);
+const CONNECT_ERROR_STATUS: Readonly<Record<string, number>> = Object.freeze({
+  canceled: 499, unknown: 500, invalid_argument: 400, deadline_exceeded: 504,
+  not_found: 404, already_exists: 409, permission_denied: 403, resource_exhausted: 429,
+  failed_precondition: 400, aborted: 409, out_of_range: 400, unimplemented: 501,
+  internal: 500, unavailable: 503, data_loss: 500, unauthenticated: 401,
+});
 function connectError(value: Record<string, unknown>): number | undefined {
   if (!onlyFields(value, ['code', 'message', 'details']) || typeof value.code !== 'string' ||
       (Object.hasOwn(value, 'message') && typeof value.message !== 'string') ||
       (Object.hasOwn(value, 'details') && (!Array.isArray(value.details) || !value.details.every(jsonObject)))) return undefined;
-  return CONNECT_ERROR_STATUS.get(value.code);
+  return Object.hasOwn(CONNECT_ERROR_STATUS, value.code) ? CONNECT_ERROR_STATUS[value.code] : undefined;
 }
 function graphQLError(value: unknown): boolean {
   if (!jsonObject(value) || typeof value.message !== 'string' || value.message.length === 0 ||
@@ -203,7 +203,7 @@ async function parseWitnessedUpstreamResponse(
     if (res.status === 200) {
       // An error-shaped envelope does not become a successful business payload simply because the status is 200.
       const errorShaped = Object.hasOwn(body, 'code') && (onlyFields(body, ['code', 'message', 'details']) ||
-        (typeof body.code === 'string' && CONNECT_ERROR_STATUS.has(body.code) &&
+        (typeof body.code === 'string' && Object.hasOwn(CONNECT_ERROR_STATUS, body.code) &&
           (Object.hasOwn(body, 'message') || Object.hasOwn(body, 'details'))));
       return errorShaped ? invalid() : success(body);
     }
