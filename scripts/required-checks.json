@@ -27,6 +27,8 @@
     "assets",
     "image",
     "npm",
-    "maven-central"
+    "maven-central",
+    "Release bundle preparation",
+    "Release bundle attestation"
   ]
 }
