@@ -1,0 +1,79 @@
+name: Prepare verified npm release bundle
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact approved main SHA; must match this workflow run
+        required: true
+      channel:
+        description: npm channel (e.g. pq-rc or latest); does not publish
+        required: true
+
+permissions:
+  contents: read
+  checks: read
+jobs:
+  prepare:
+    name: Release bundle preparation
+    if: github.ref == 'refs/heads/main' && github.repository == 'HarrisonCN/sigilrail'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.bundle.outputs.artifact-id }}
+    steps:
+      - name: Require exact invocation commit
+        env:
+          REQUESTED_SHA: ${{ inputs.source_sha }}
+        run: test "$REQUESTED_SHA" = "$GITHUB_SHA"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Reject stale artifacts and check approved main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test ! -e dist
+          node scripts/release-gate.mjs "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Pack exact checkout and create manifest
+        env:
+          CHANNEL: ${{ inputs.channel }}
+        run: node scripts/npm-dual-pack.mjs --out "$RUNNER_TEMP/sigilrail-release" --manifest --tag "$CHANNEL"
+      - id: bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: sigilrail-npm-${{ github.sha }}
+          path: ${{ runner.temp }}/sigilrail-release
+          if-no-files-found: error
+  attest:
+    name: Release bundle attestation
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
+          path: ${{ runner.temp }}/attest-input
+          merge-multiple: true
+      - name: Attest immutable build output
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/attest-input/release-manifest.json
+            ${{ runner.temp }}/attest-input/winstonsayno-mcp-gateway-*.tgz
+            ${{ runner.temp }}/attest-input/winstonsayno-sigilrail-*.tgz

@@ -1,38 +1,12 @@
 #!/usr/bin/env node
-/**
- * Dual npm package (Sigilrail rename): one build, published under both names.
- *
- *   node scripts/npm-dual-pack.mjs [--from <tgz | npm spec>] [--out <dir>] [--json]
- *   node scripts/npm-dual-pack.mjs --publish --tag <dist-tag> [--from …] [--otp <code>] [--no-gate]
- *
- * The plan in docs/migration/sigilrail.md: `@winstonsayno/sigilrail` is published from the same source, with the same
- * version numbers and identical builds as `@winstonsayno/mcp-gateway`, which keeps being published for at least one
- * major version. This script makes that mechanical so the two packages cannot drift:
- *
- *   1. Source tarball. By default `npm pack` of this checkout (run `npm run build` first). With `--from` it takes an
- *      existing tarball, or an npm spec such as `@winstonsayno/mcp-gateway@17.1.2`, which `npm pack` downloads from
- *      the registry, so an already published version can be republished under the new name byte for byte.
- *   2. The tarball is unpacked, `name` in package.json is changed to the new name and nothing else, and it is packed
- *      again with lifecycle scripts disabled.
- *   3. Both tarballs are compared: the same file list, every file byte-identical except package.json, and package.json
- *      identical except `name`. Any other difference fails.
- *
- * Without `--publish` nothing is published (this is what CI runs). With `--publish` the release gate
- * (scripts/release-gate.mjs, for the HEAD commit) must be open unless `--no-gate` is passed (for `--from` an
- * already published version), then the old name is published first and the new name second, each skipped when that
- * version already exists. Publishing the old name first means a failure never leaves the new package ahead of it.
- *
- * A prerelease (a version with "-") is never the first version of the new package unless --allow-prerelease-first is
- * given, because npm makes a package's first version its `latest` whatever --tag says.
- *
- * Exit 0 = ok, 1 = verification or publish failed, 2 = usage error.
- */
+/** Prepare and verify the npm pair. This command never publishes or changes registry tags. */
 import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, copyFileSync, existsSync } from 'fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, lstatSync, copyFileSync, existsSync, chmodSync, rmSync, constants } from 'fs';
 import { tmpdir } from 'os';
 import { basename, dirname, join, relative, resolve } from 'path';
 import { fileURLToPath } from 'url';
+import { assertPackagePair, inspectArchive, inspectRegistryPair, readArchiveFile, releaseChannel, releaseManifest } from './npm-release-integrity.mjs';
 
 export const OLD_NAME = '@winstonsayno/mcp-gateway';
 export const NEW_NAME = '@winstonsayno/sigilrail';
@@ -74,7 +48,7 @@ function listFiles(dir, base = dir) {
   const out = [];
   for (const e of readdirSync(dir)) {
     const p = join(dir, e);
-    if (statSync(p).isDirectory()) out.push(...listFiles(p, base));
+    if (lstatSync(p).isDirectory()) out.push(...listFiles(p, base));
     else out.push(relative(base, p).split('\\').join('/'));
   }
   return out.sort();
@@ -89,18 +63,13 @@ function run(cmd, args, opts = {}) {
 
 /**
  * How to start npm. Under `npm run` npm_execpath points at npm's own CLI script, which runs with this Node on every
- * platform. Otherwise npm is a .cmd file on Windows, which Node only starts through a shell, so arguments are quoted.
+ * platform. On Windows call through npm run or supply the actual npm CLI path; never invoke cmd.exe with user paths.
  */
 export function npmInvocation(args, opts = {}, env = process.env, platform = process.platform) {
   const cli = env.npm_execpath;
   if (cli && /npm-cli\.js$/.test(cli)) return [process.execPath, [cli, ...args], opts];
-  if (platform === 'win32') return ['npm', args.map((a) => (/[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a)), { ...opts, shell: true }];
+  if (platform === 'win32') throw new Error('On Windows use npm run pack:dual or set npm_execpath to npm-cli.js');
   return ['npm', args, opts];
-}
-
-function npmInherit(args) {
-  const [cmd, a, o] = npmInvocation(args, { stdio: 'inherit' });
-  execFileSync(cmd, a, o);
 }
 
 function npmPack(args, cwd, dest) {
@@ -109,30 +78,19 @@ function npmPack(args, cwd, dest) {
   return join(dest, (Array.isArray(info) ? info[0] : info).filename);
 }
 
-function unpack(tgz, into) {
-  mkdirSync(into, { recursive: true });
-  run('tar', ['-xzf', tgz, '-C', into]);
-  return join(into, 'package');
-}
-
-function published(name, version) {
-  try {
-    return run('npm', ['view', `${name}@${version}`, 'version', '--json'], { stdio: ['ignore', 'pipe', 'ignore'] }).trim() !== '';
-  } catch {
-    return false;
+function materialize(archive, dir) {
+  mkdirSync(dir);
+  for (const [path, entry] of archive.entries) {
+    const target = join(dir, ...path.split('/'));
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, entry.bytes, { flag: 'wx', mode: entry.mode });
+    chmodSync(target, entry.mode);
   }
-}
-
-function exists(name) {
-  try {
-    return run('npm', ['view', name, 'name', '--json'], { stdio: ['ignore', 'pipe', 'ignore'] }).trim() !== '';
-  } catch {
-    return false;
-  }
+  return dir;
 }
 
 function parseArgs(argv) {
-  const opts = { from: null, out: null, publish: false, tag: null, otp: null, gate: true, json: false, allowPrereleaseFirst: false };
+  const opts = { from: null, out: null, tag: null, json: false, manifest: false, verify: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = () => {
@@ -142,97 +100,78 @@ function parseArgs(argv) {
     };
     if (a === '--from') opts.from = val();
     else if (a === '--out') opts.out = val();
-    else if (a === '--publish') opts.publish = true;
     else if (a === '--tag') opts.tag = val();
-    else if (a === '--otp') opts.otp = val();
-    else if (a === '--no-gate') opts.gate = false;
     else if (a === '--json') opts.json = true;
-    else if (a === '--allow-prerelease-first') opts.allowPrereleaseFirst = true;
-    else throw new Error(`unknown argument ${a}`);
+    else if (a === '--manifest') opts.manifest = true;
+    else if (a === '--verify-registry') opts.verify = true;
+    else throw new Error(`Unsupported argument ${a}; this utility cannot publish`);
   }
-  if (opts.publish && !opts.tag) throw new Error('--publish needs --tag (latest, next, canary or a vX-Y line tag)');
+  if ((opts.manifest || opts.verify) && !opts.tag) throw new Error('Verification needs an explicit --tag');
+  if (opts.manifest && (opts.from || !opts.out)) throw new Error('A source manifest requires a current CI build and explicit output');
   return opts;
 }
 
-export function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2)) {
   let opts;
+  try { opts = parseArgs(argv); }
+  catch (e) { console.error(`npm-dual-pack: ${e.message}`); return 2; }
+  let work;
   try {
-    opts = parseArgs(argv);
-  } catch (e) {
-    console.error(`npm-dual-pack: ${e.message}`);
-    return 2;
-  }
-  const work = mkdtempSync(join(tmpdir(), 'sigilrail-dual-'));
-  const out = resolve(opts.out ?? join(work, 'out'));
-  mkdirSync(out, { recursive: true });
-
-  let oldTgz;
-  if (!opts.from) {
-    if (!existsSync(join(root, 'dist', 'cli.js'))) {
-      console.error('npm-dual-pack: dist/ is missing, run `npm run build` first');
-      return 2;
+    work = mkdtempSync(join(tmpdir(), 'sigilrail-dual-'));
+    const out = resolve(opts.out ?? 'npm-dual-artifacts');
+    const stage = join(work, 'pack');
+    mkdirSync(stage);
+    let source;
+    if (opts.from) {
+      // Only a local regular file is accepted. It remains a pack-only input, never a release identity.
+      source = resolve(opts.from);
+    } else {
+      if (!existsSync(join(root, 'dist', 'cli.js'))) throw new Error('Run npm run build first');
+      source = npmPack([], root, stage);
     }
-    oldTgz = npmPack([], root, out);
-  } else if (existsSync(opts.from)) {
-    oldTgz = join(out, basename(opts.from));
-    if (resolve(opts.from) !== oldTgz) copyFileSync(opts.from, oldTgz);
-  } else {
-    oldTgz = npmPack([opts.from], work, out);
-  }
-
-  const oldDir = unpack(oldTgz, join(work, 'old'));
-  const newDir = unpack(oldTgz, join(work, 'new'));
-  const manifest = join(newDir, 'package.json');
-  try {
+    const sourceBytes = readArchiveFile(source);
+    const old = await inspectArchive(sourceBytes);
+    if (old.pkg.name !== OLD_NAME) throw new Error('Unexpected input package name');
+    if (opts.tag) releaseChannel(old.pkg.version, opts.tag);
+    const newDir = materialize(old, join(work, 'new'));
+    const manifest = join(newDir, 'package.json');
     writeFileSync(manifest, renameManifest(readFileSync(manifest, 'utf8')));
+    const newPacked = npmPack([], newDir, stage);
+    const renamed = await inspectArchive(readArchiveFile(newPacked));
+    assertPackagePair(old, renamed);
+    const artifacts = [
+      { archive: old, filename: 'winstonsayno-mcp-gateway-' + old.pkg.version + '.tgz' },
+      { archive: renamed, filename: basename(newPacked) },
+    ];
+    let identity, registry;
+    if (opts.manifest) {
+      const git = (...args) => run('git', args, { cwd: root }).trim();
+      const commit = git('rev-parse', 'HEAD');
+      const source = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      if (process.env.GITHUB_ACTIONS !== 'true' || process.env.GITHUB_REPOSITORY !== 'HarrisonCN/sigilrail' ||
+          process.env.GITHUB_REF !== 'refs/heads/main' || process.env.GITHUB_SHA !== commit || old.pkg.version !== source.version ||
+          git('status', '--porcelain', '--untracked-files=all')) throw new Error('Manifest requires a clean, matching GitHub Actions main checkout');
+      identity = releaseManifest({ repository: process.env.GITHUB_REPOSITORY, commit, tree: git('rev-parse', 'HEAD^{tree}'),
+        lock: readFileSync(join(root, 'package-lock.json')), tag: opts.tag, packages: artifacts,
+        build: { node: process.version, os: process.platform, arch: process.arch, workflow: process.env.GITHUB_WORKFLOW_REF,
+          runId: process.env.GITHUB_RUN_ID, provenance: 'requires verified GitHub attestation' } });
+    }
+    if (opts.verify) registry = await inspectRegistryPair(artifacts, opts.tag);
+    mkdirSync(out, { recursive: true });
+    for (const filename of [...artifacts.map(x => x.filename), ...(identity ? ['release-manifest.json'] : [])]) {
+      if (existsSync(join(out, filename))) throw new Error('Refusing to overwrite an existing artifact');
+    }
+    writeFileSync(join(out, artifacts[0].filename), sourceBytes, { flag: 'wx' });
+    copyFileSync(newPacked, join(out, artifacts[1].filename), constants.COPYFILE_EXCL);
+    if (identity) writeFileSync(join(out, 'release-manifest.json'), JSON.stringify(identity, null, 2) + '\n', { flag: 'wx' });
+    const result = { version: old.pkg.version, tarballs: Object.fromEntries(artifacts.map(x => [x.archive.pkg.name, join(out, x.filename)])),
+      identical: true, problems: [], ...(registry ? { registry } : {}) };
+    console.log(opts.json ? JSON.stringify(result, null, 2) : `Verified dual package build ${result.version}: ${out}`);
+    return 0;
   } catch (e) {
     console.error(`npm-dual-pack: ${e.message}`);
     return 1;
-  }
-  const newTgz = npmPack([], newDir, out);
-  const repacked = unpack(newTgz, join(work, 'check'));
-  const problems = comparePackages(oldDir, repacked);
-  const { version } = JSON.parse(readFileSync(join(oldDir, 'package.json'), 'utf8'));
-  const result = { version, tarballs: { [OLD_NAME]: oldTgz, [NEW_NAME]: newTgz }, identical: problems.length === 0, problems };
-
-  if (opts.json) console.log(JSON.stringify(result, null, 2));
-  else {
-    console.log(`${OLD_NAME}@${version} -> ${oldTgz}`);
-    console.log(`${NEW_NAME}@${version} -> ${newTgz}`);
-    console.log(problems.length ? `NOT identical:\n  ${problems.join('\n  ')}` : 'identical builds (only package.json "name" differs)');
-  }
-  if (problems.length) return 1;
-  if (!opts.publish) return 0;
-
-  if (version.includes('-') && !opts.allowPrereleaseFirst && !exists(NEW_NAME)) {
-    console.error(`npm-dual-pack: ${NEW_NAME} has no version on npm yet, and the first version becomes its "latest". ` +
-      `Refusing to start it with the prerelease ${version}; pass --allow-prerelease-first to do it anyway.`);
-    return 1;
-  }
-  if (opts.gate) {
-    const sha = run('git', ['rev-parse', 'HEAD'], { cwd: root }).trim();
-    try {
-      execFileSync(process.execPath, [join(root, 'scripts', 'release-gate.mjs'), sha], { stdio: 'inherit' });
-    } catch {
-      console.error(`npm-dual-pack: release gate refused for ${sha}, nothing published`);
-      return 1;
-    }
-  }
-  for (const [name, tgz] of [[OLD_NAME, oldTgz], [NEW_NAME, newTgz]]) {
-    if (published(name, version)) {
-      console.log(`${name}@${version} already on npm, skipped`);
-      continue;
-    }
-    const args = ['publish', tgz, '--access', 'public', '--tag', opts.tag];
-    if (opts.otp) args.push('--otp', opts.otp);
-    try {
-      npmInherit(args);
-    } catch {
-      console.error(`npm-dual-pack: publishing ${name}@${version} failed`);
-      return 1;
-    }
-  }
-  return 0;
+  } finally { if (work) rmSync(work, { recursive: true, force: true }); }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exit(main());
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main();

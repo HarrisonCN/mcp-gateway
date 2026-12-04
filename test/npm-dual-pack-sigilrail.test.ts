@@ -56,16 +56,16 @@ describe('npm dual pack', () => {
   it('starts npm in a way that works on Windows too', () => {
     const viaRun = npmInvocation(['pack'], {}, { npm_execpath: '/x/npm/bin/npm-cli.js' }, 'win32');
     expect(viaRun).toEqual([process.execPath, ['/x/npm/bin/npm-cli.js', 'pack'], {}]);
-    const [cmd, args, opts] = npmInvocation(['publish', 'C:\\Users\\A B\\x.tgz'], {}, {}, 'win32');
-    expect(cmd).toBe('npm');
-    expect(args).toEqual(['publish', '"C:\\Users\\A B\\x.tgz"']);
-    expect(opts).toMatchObject({ shell: true });
+    expect(() => npmInvocation(['pack', 'C:\\Users\\A B\\x.tgz'], {}, {}, 'win32')).toThrow(/npm run pack:dual/);
+    const safePath = 'C:\\Users\\A B\\x.tgz';
+    expect(npmInvocation(['pack', safePath], {}, { npm_execpath: 'C:/npm/bin/npm-cli.js' }, 'win32'))
+      .toEqual([process.execPath, ['C:/npm/bin/npm-cli.js', 'pack', safePath], {}]);
     expect(npmInvocation(['pack'], {}, {}, 'linux')).toEqual(['npm', ['pack'], {}]);
   });
 
-  it('rejects bad arguments before doing any work', () => {
-    expect(main(['--publish'])).toBe(2);
-    expect(main(['--bogus'])).toBe(2);
-    expect(main(['--from'])).toBe(2);
+  it('rejects publishing, exceptions and bad arguments before doing any work', async () => {
+    for (const args of [['--publish', '--tag', 'latest'], ['--no-gate'], ['--allow-prerelease-first'], ['--bogus'], ['--from'],
+      ['--manifest', '--tag', 'pq-rc', '--from', 'local.tgz', '--out', dir]]) expect(await main(args)).toBe(2);
+
   });
 });
