@@ -150,3 +150,11 @@ roll back, decisions newer than the independently retained pin can be lost.
 If all trusted boundaries roll back together, there is no internal way to
 prove completeness. Historical lookup never reactivates dispatch; if local
 execution evidence is unavailable the external outcome remains unknown.
+
+
+### Detached archived prefix (optional)
+
+See [Admission V2 detached history](admission-detached-archive-xviii.md) for
+export, independent digest custody, startup cross-checks, and authenticated
+historical reads. The active database still retains all rows; the detached
+prefix alone never grants admission or proves full-history absence.

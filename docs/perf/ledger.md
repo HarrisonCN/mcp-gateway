@@ -57,7 +57,7 @@ measured benefit and functional/security equivalence justify them.
   when TypeScript can reuse unchanged state. Runtime complexity is unchanged.
 - **Full build:** one observed baseline 8.56 s, 1,040 emitted files; production
   build unchanged. Experimental incremental emission was not adopted after
-  declaration bytes diverged following an edit.
+  declaration bytes diverged following an edit. See the [paired emitter diagnostic](h1-emitter-equivalence.md) for reproduction.
 - **Gateway baseline:** 4,000 local memory-store requests, seed 42, concurrency
   16, 997.58 req/s, p99 43.07 ms and zero unexpected errors. A baseline, not a
   strict-mode or before/after speedup. Five cold startup samples yield median
@@ -74,3 +74,14 @@ measured benefit and functional/security equivalence justify them.
   end-to-end runtime, memory delta, storage throughput, multicore, hardware
   comparison, long-running stability and other protocol profiles. No system
   acceleration factor or claim of 10,000×. Production Gates A–C are unchanged.
+
+
+## XVIII / strict execution and Admission V2 replay
+
+- [Strict Gateway workload](../v18/strict-gateway-benchmark.md) records real
+  protected loopback Connect and GraphQL calls and their observed audit and
+  admission progress. Its paced completion rate is not maximum throughput.
+- [Admission V2 matrix and paired replay](admission-v2-replay-xviii.md) records
+  signed history at different sizes and the public key import optimization.
+  V1 results remain independent. Replay speedup applies to one verified
+  history workload, not serving or authorization latency.

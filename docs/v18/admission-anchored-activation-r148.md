@@ -14,3 +14,14 @@ At startup the admission service requires an authenticated current anchor floor 
 Each new claim is serialized and compares the current anchor to the verified local history. Admission commits the receipt locally, waits for an independently authenticated acknowledgement advancing to that exact receipt, then signs the one-shot activation. Concurrent new claims are refused rather than queued. If the network fails after local commit, the claim remains consumed and cannot activate on retry; an already committed admission is historical even during an anchor outage. A nonce-bound lookup does not activate anything.
 
 This protocol is not a distributed transaction. An unavailable or ambiguous acknowledgement may consume a claim without dispatch, and a response can still be lost after acknowledging and signing. The opt-in compares independent stores; it does not detect simultaneous rollback of both stores to an old matching prefix, or claim multi-host deployment qualification.
+
+## With detached physical history
+
+An Admission V2 service may configure both archive pins and the independent recovery
+anchor. The store verifies the detached bytes against the configured pins and validates
+their sealed prefix before synchronizing the anchor. The anchor verifies the receipt
+chain, not the physical archive files; keep the byte pins and signed archive copies
+under independent custody. Historical claims from an archived range must still match
+the pinned archive and never return new activation. Unanchored backlog beyond the
+bounded startup allowance requires separate operator catch-up with the same receipt
+chain. The existing offline cutover and recovery limits still apply.
