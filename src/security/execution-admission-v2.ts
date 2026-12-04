@@ -1,0 +1,285 @@
+/** Bounded, transactional admission segments. No records are evicted and no lookup activates an operation. */
+import { createHash } from 'node:crypto';
+import { closeSync, constants, fsyncSync, linkSync, lstatSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
+import { databasePath, requireRollbackJournal } from './durable-trust.js';
+import {
+  admissionScopeAllowed, admissionV1Root, executionAdmissionClaim, ExecutionAdmissionConflict,
+  executionAdmissionFloorV2, executionAdmissionLookup, executionAdmissionOwner, executionAdmissionReceiptDigest, issueExecutionAdmissionReceiptV2,
+  MAX_ADMISSIONS, MAX_V2_ADMISSIONS, readExecutionAdmissionV1History, verifyExecutionAdmissionReceipt,
+  type ExecutionAdmissionClaim, type ExecutionAdmissionDecision, type ExecutionAdmissionFloor,
+  type ExecutionAdmissionLookup, type ExecutionAdmissionReceipt, type ExecutionAdmissionStore,
+} from './execution-admission.js';
+import { readDetachedArchive } from './execution-admission-archive.js';
+import { canonical } from './pq-documents.js';
+import { hybridSign, hybridVerify, type HybridPrivateKey, type HybridSignature } from './pq.js';
+import { hash } from './witness-v2.js';
+
+export const ADMISSION_SEGMENT_CAPACITY = 512;
+const MAX_SEGMENTS = 4;
+const MAX_BYTES = 24 * 1024 * 1024;
+const DDL = Object.freeze({
+  admission_migration: 'CREATE TABLE admission_migration (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL CHECK(length(body)<=8192)) STRICT',
+  admission_records: 'CREATE TABLE admission_records (seq INTEGER PRIMARY KEY CHECK(seq BETWEEN 1 AND 2560), body TEXT NOT NULL CHECK(length(body)<=8192)) STRICT',
+  admission_seals: 'CREATE TABLE admission_seals (segment INTEGER PRIMARY KEY CHECK(segment BETWEEN 1 AND 4), body TEXT NOT NULL CHECK(length(body)<=8192)) STRICT',
+});
+const MIGRATION_DOMAIN = 'sigilrail-execution-admission-migration:v1\n';
+const SEGMENT_DOMAIN = 'sigilrail-execution-admission-segment:v1\n';
+type Migration = { format: 1; stream: string; v1Root: string; terminal: ExecutionAdmissionFloor; archiveDigest: string;
+  historicalIndex: string; nextSequence: number; segmentCapacity: number };
+type Seal = { format: 1; stream: string; migrationDigest: string; segment: number; first: number; last: number;
+  previousManifest: string | null; contentDigest: string; historicalIndex: string; closingReceipt: string };
+type Signed<T> = { payload: T; signature: HybridSignature };
+type Entry = { receipt: ExecutionAdmissionReceipt; digest: string };
+type State = { migration: Signed<Migration>; migrationDigest: string; entries: Entry[]; byOperation: Map<string, Entry>;
+  manifestHead: string | null; sealed: number };
+type V2Store = ExecutionAdmissionStore & { migrationFloor: ExecutionAdmissionFloor; expectedMigrationDigest?: string };
+
+function open(file: string, create: boolean, readOnly = false) {
+  const sqlite = loadSqlite();
+  if (!sqlite) throw new Error('SQLite unavailable');
+  const path = databasePath(file, create), initial = lstatSync(path);
+  if (initial.size > MAX_BYTES) throw new Error('Admission V2 store too large');
+  const db = new sqlite.DatabaseSync(path, { readOnly });
+  try {
+    requireRollbackJournal(db);
+    db.exec('PRAGMA trusted_schema = OFF; PRAGMA synchronous = EXTRA; PRAGMA busy_timeout = 1000');
+    if (!readOnly) db.exec('PRAGMA locking_mode = EXCLUSIVE');
+    const pageSize = Number(db.prepare('PRAGMA page_size').all()[0]?.page_size);
+    if (!Number.isSafeInteger(pageSize) || pageSize < 512 || pageSize > 65_536) throw new Error('Invalid SQLite page size');
+    if (!readOnly) db.exec('PRAGMA max_page_count = ' + Math.floor(MAX_BYTES / pageSize));
+    return { db, checkIdentity() {
+      const current = lstatSync(databasePath(path, false));
+      if (current.dev !== initial.dev || current.ino !== initial.ino || current.size > MAX_BYTES) throw new Error('Admission V2 store changed');
+    } };
+  } catch (error) { db.close(); throw error; }
+}
+
+function signed<T>(payload: T, domain: string, key: HybridPrivateKey): Signed<T> {
+  return { payload, signature: hybridSign(key, domain + canonical(payload), 'native') };
+}
+function equal(a: unknown, b: unknown) { return canonical(a) === canonical(b); }
+function parseBody(row: Record<string, unknown> | undefined): unknown {
+  if (typeof row?.body !== 'string') throw new Error('Missing bounded admission record');
+  const parsed: unknown = JSON.parse(row.body);
+  if (canonical(parsed) !== row.body) throw new Error('Admission record is not canonical');
+  return parsed;
+}
+function verifySigned<T>(record: unknown, expected: T, domain: string, cfg: V2Store): Signed<T> {
+  const item = record as Signed<T> | null;
+  if (!item || !equal(item.payload, expected) || !hybridVerify(cfg.roots.publicKey, domain + canonical(expected), item.signature, 'native').ok ||
+    !equal(item, { payload: expected, signature: item.signature })) throw new Error('Invalid signed admission manifest');
+  return item;
+}
+
+const boundedBody = 'CASE WHEN length(CAST(body AS BLOB)) <= 8192 THEN body END AS body';
+const indexDigest = (entries: readonly Entry[]) =>
+  hash(entries.map(e => [e.receipt.payload.operationKey, e.digest]).sort((a, b) => a[0]! < b[0]! ? -1 : a[0]! > b[0]! ? 1 : 0));
+function migrationBody(cfg: V2Store, entries: readonly Entry[], archiveDigest: string): Migration {
+  return { format: 1, stream: cfg.roots.stream, v1Root: admissionV1Root(cfg), terminal: cfg.migrationFloor, archiveDigest,
+    historicalIndex: indexDigest(entries), nextSequence: cfg.migrationFloor.sequence + 1, segmentCapacity: ADMISSION_SEGMENT_CAPACITY };
+}
+function sealBody(state: State, segment: number, entries: readonly Entry[]): Seal {
+  return { format: 1, stream: state.migration.payload.stream, migrationDigest: state.migrationDigest, segment,
+    first: entries[0]!.receipt.payload.sequence, last: entries.at(-1)!.receipt.payload.sequence, previousManifest: state.manifestHead,
+    contentDigest: hash(entries.map(e => e.receipt)), historicalIndex: indexDigest(entries), closingReceipt: entries.at(-1)!.digest };
+}
+function requireFloor(state: State, input: ExecutionAdmissionFloor | undefined) {
+  if (!input) return;
+  const floor = executionAdmissionFloorV2.parse(input);
+  if (state.entries[floor.sequence - 1]?.digest !== floor.digest) throw new Error('Admission V2 floor is not in verified history');
+}
+function entry(receipt: ExecutionAdmissionReceipt): Entry { return { receipt, digest: executionAdmissionReceiptDigest(receipt) }; }
+function append(state: State, next: Entry) {
+  const key = next.receipt.payload.operationKey;
+  if (state.byOperation.has(key)) throw new Error('Duplicate operation in signed admission history');
+  state.entries.push(next);
+  state.byOperation.set(key, next);
+}
+
+function replay(db: SqliteDatabase, cfg: V2Store): State {
+  const integrity = db.prepare('PRAGMA quick_check(1)').all();
+  if (integrity.length !== 1 || integrity[0]?.quick_check !== 'ok') throw new Error('Admission V2 integrity check failed');
+  const defs = db.prepare('SELECT type,name,CASE WHEN length(sql)<1024 THEN sql END AS sql FROM sqlite_schema ORDER BY name LIMIT 4').all();
+  if (defs.length !== 3 || defs.some(d => d.type !== 'table' || typeof d.name !== 'string' ||
+      !Object.hasOwn(DDL, d.name) || d.sql !== DDL[d.name as keyof typeof DDL])) throw new Error('Unexpected Admission V2 schema');
+  const raw = parseBody(db.prepare('SELECT ' + boundedBody + ' FROM admission_migration WHERE id=1').all()[0]) as Signed<Migration>;
+  const archiveDigest = raw?.payload?.archiveDigest;
+  if (typeof archiveDigest !== 'string' || !/^[a-f0-9]{64}$/.test(archiveDigest)) throw new Error('Invalid migration archive digest');
+  const count = cfg.migrationFloor.sequence;
+  const rows = db.prepare('SELECT seq,' + boundedBody + ' FROM admission_records ORDER BY seq LIMIT ?')
+    .all(count + MAX_SEGMENTS * ADMISSION_SEGMENT_CAPACITY + 1);
+  if (rows.length < count || rows.length > count + MAX_SEGMENTS * ADMISSION_SEGMENT_CAPACITY) throw new Error('Admission V2 history size invalid');
+  const seals = db.prepare('SELECT segment,' + boundedBody + ' FROM admission_seals ORDER BY segment LIMIT 5').all();
+  if (seals.length !== Math.floor((rows.length - count) / ADMISSION_SEGMENT_CAPACITY)) throw new Error('Admission V2 history directory incomplete');
+
+  const legacy: Entry[] = [];
+  function read(i: number, previous: Entry | undefined, format: 1 | 2): Entry {
+    const row = rows[i]!;
+    const r = verifyExecutionAdmissionReceipt(parseBody(row), cfg.roots, format);
+    if (row.seq !== i + 1 || r.payload.sequence !== i + 1 || r.payload.format !== format ||
+      r.payload.previousReceiptDigest !== (previous?.digest ?? null) || r.payload.observedAt < (previous?.receipt.payload.observedAt ?? 0) ||
+      !admissionScopeAllowed(cfg, r.payload)) throw new Error('Admission V2 prefix is invalid');
+    return entry(r);
+  }
+  for (let i = 0; i < count; i++) legacy.push(read(i, legacy.at(-1), 1));
+  if (legacy.at(-1)?.digest !== cfg.migrationFloor.digest) throw new Error('Original admission terminal receipt did not match');
+  const migration = verifySigned(raw, migrationBody(cfg, legacy, archiveDigest), MIGRATION_DOMAIN, cfg);
+  const state: State = { migration, migrationDigest: hash(migration), entries: [], byOperation: new Map(), sealed: 0, manifestHead: null };
+  if (cfg.expectedMigrationDigest && cfg.expectedMigrationDigest !== state.migrationDigest) throw new Error('Admission V2 migration pin mismatch');
+  legacy.forEach(e => append(state, e));
+
+  for (let i = count; i < rows.length; i++) {
+    const e = read(i, state.entries.at(-1), 2), p = e.receipt.payload;
+    if (p.format !== 2 || p.migrationDigest !== state.migrationDigest || p.sealedSegmentDigest !== state.manifestHead) {
+      throw new Error('Admission V2 segment reference does not match');
+    }
+    append(state, e);
+    if ((i + 1 - count) % ADMISSION_SEGMENT_CAPACITY === 0) {
+      const segment = state.sealed + 1, seal = seals[state.sealed];
+      if (seal?.segment !== segment) throw new Error('Admission V2 seal missing');
+      const manifest = verifySigned(parseBody(seal), sealBody(state, segment, state.entries.slice(-ADMISSION_SEGMENT_CAPACITY)), SEGMENT_DOMAIN, cfg);
+      state.manifestHead = hash(manifest); state.sealed = segment;
+    }
+  }
+  requireFloor(state, cfg.retainedFloor);
+  return state;
+}
+
+/** Maintenance operation against a stopped, protected V1 store. Its original signed receipts are preserved. */
+export function migrateExecutionAdmissionV2(cfg: V2Store, source: string, key: HybridPrivateKey) {
+  if (cfg.retainedFloor) throw new Error('Migration requires only the independently retained V1 terminal receipt');
+  if (cfg.migrationFloor.sequence < 1 || cfg.migrationFloor.sequence > MAX_ADMISSIONS) throw new Error('Invalid V1 terminal sequence');
+  if (resolve(source) === resolve(cfg.db) || lstatSync(cfg.db, { throwIfNoEntry: false })) {
+    throw new Error('V2 migration destination must not exist');
+  }
+  const old = { ...cfg, db: source, retainedFloor: cfg.migrationFloor };
+  readExecutionAdmissionV1History(old, undefined, true);
+  const archive = readDetachedArchive(source);
+  const scratch = mkdtempSync(join(realpathSync(tmpdir()), 'admission-v1-migration-'));
+  try {
+    const file = join(scratch, 'v1.sqlite');
+    writeFileSync(file, archive, { mode: 0o600, flag: 'wx' });
+    const v1 = readExecutionAdmissionV1History({ ...old, db: file });
+    if (!v1.frozen || v1.sequence !== cfg.migrationFloor.sequence) throw new Error('V1 migration requires exact frozen terminal history');
+    const entries = v1.receipts.map(entry);
+    const manifest = signed(migrationBody(cfg, entries, createHash('sha256').update(archive).digest('hex')), MIGRATION_DOMAIN, key);
+    const { db } = open(cfg.db, true);
+    try {
+      db.exec('BEGIN EXCLUSIVE');
+      Object.values(DDL).forEach(def => db.exec(def));
+      db.prepare('INSERT INTO admission_migration VALUES (1, ?)').run(canonical(manifest));
+      const put = db.prepare('INSERT INTO admission_records VALUES (?, ?)');
+      entries.forEach(e => put.run(e.receipt.payload.sequence, canonical(e.receipt)));
+      const state = replay(db, cfg);
+      db.exec('COMMIT');
+      return { sequence: state.entries.length, migrationDigest: state.migrationDigest, archiveDigest: manifest.payload.archiveDigest };
+    } finally { db.close(); }
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+}
+
+/**
+ * The recovery custodian advances an independently held pin by verifying a detached V2 snapshot.
+ * Publication is create-only: retaining/selecting the latest file in a separate recovery domain is
+ * an operator responsibility, not consensus or protection of subsequently committed decisions.
+ */
+export function retainExecutionAdmissionV2Floor(cfg: V2Store, proposed: ExecutionAdmissionReceipt, output: string) {
+  const current = cfg.retainedFloor ?? cfg.migrationFloor;
+  if (!cfg.expectedMigrationDigest || proposed.payload.format !== 2 ||
+      proposed.payload.migrationDigest !== cfg.expectedMigrationDigest || proposed.payload.sequence <= current.sequence) {
+    throw new Error('Admission V2 recovery candidate does not advance the configured pin');
+  }
+  const next = { sequence: proposed.payload.sequence, digest: executionAdmissionReceiptDigest(proposed) };
+  const path = resolve(output), parent = dirname(path), st = lstatSync(parent);
+  if (!st.isDirectory() || st.uid !== process.getuid?.() || (st.mode & 0o077) || realpathSync(parent) !== parent) {
+    throw new Error('Recovery receipt needs a private custodian directory');
+  }
+  const { db, checkIdentity } = open(cfg.db, false, true);
+  let snapshot: State;
+  try {
+    db.exec('BEGIN');
+    checkIdentity();
+    snapshot = replay(db, cfg);
+    requireFloor(snapshot, next);
+    db.exec('COMMIT');
+  } finally { db.close(); }
+  const tmp = mkdtempSync(join(parent, '.admission-floor-')), file = join(tmp, 'receipt.json');
+  try {
+    const fd = openSync(file, 'wx', 0o600);
+    try { writeFileSync(fd, canonical(proposed) + '\n'); fsyncSync(fd); } finally { closeSync(fd); }
+    // Same-directory publication without replacement; the old independently retained file is untouched.
+    linkSync(file, path);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+  const directory = openSync(parent, constants.O_RDONLY | constants.O_DIRECTORY);
+  try { fsyncSync(directory); } finally { closeSync(directory); }
+  return { ...next, verifiedThrough: snapshot.entries.length, sealedSegments: snapshot.sealed, manifestHead: snapshot.manifestHead };
+}
+
+/** Exclusive SQLite writer, in-memory exact index rebuilt from signed receipts and segment seals at startup. */
+export function openExecutionAdmissionV2(input: V2Store, key: HybridPrivateKey) {
+  const cfg = structuredClone(input);
+  const floor = executionAdmissionFloorV2.parse(cfg.migrationFloor);
+  if (floor.sequence > MAX_ADMISSIONS) throw new Error('Invalid V1 terminal sequence');
+  if (!cfg.expectedMigrationDigest) throw new Error('Missing independently provisioned migration pin');
+  const { db, checkIdentity } = open(cfg.db, false);
+  let state: State;
+  try {
+    db.exec('BEGIN EXCLUSIVE');
+    checkIdentity();
+    state = replay(db, cfg);
+    db.exec('COMMIT');
+  } catch (error) { db.close(); throw error; }
+  let failed = false;
+  return {
+    close() { db.close(); },
+    status() {
+      return { format: 2, sequence: state.entries.length, sealedSegments: state.sealed, manifestHead: state.manifestHead,
+        retainedSequence: cfg.retainedFloor?.sequence ?? floor.sequence, migrationDigest: state.migrationDigest, faulted: failed };
+    },
+    decide(q: ExecutionAdmissionClaim | ExecutionAdmissionLookup, prior?: ExecutionAdmissionFloor, write = false): ExecutionAdmissionDecision {
+      if (failed) throw new Error('Admission V2 requires recovery');
+      try { checkIdentity(); } catch (error) { failed = true; throw error; }
+      const claim = write ? executionAdmissionClaim.parse(q) : undefined;
+      const request = claim ?? executionAdmissionLookup.parse(q);
+      if (!admissionScopeAllowed(cfg, request)) throw new ExecutionAdmissionConflict('Admission scope refused');
+      requireFloor(state, prior);
+      const old = state.byOperation.get(request.operationKey)?.receipt;
+      if (old) {
+        if (!equal(executionAdmissionOwner(old.payload), executionAdmissionOwner(request)) ||
+          (claim && (old.payload.protocol !== claim.protocol || old.payload.requestDigest !== claim.requestDigest))) {
+          throw new ExecutionAdmissionConflict('Admission commitment is already bound');
+        }
+        return { receipt: structuredClone(old), disposition: 'historical' };
+      }
+      if (!claim) return { receipt: null, disposition: 'unknown' };
+      const offset = state.entries.length - floor.sequence;
+      if (offset >= MAX_SEGMENTS * ADMISSION_SEGMENT_CAPACITY || state.entries.length >= MAX_V2_ADMISSIONS) {
+        throw new Error('Admission V2 history capacity reached');
+      }
+      const previous = state.entries.at(-1)!, now = Date.now();
+      if (now < previous.receipt.payload.observedAt) throw new Error('Clock is behind retained admission');
+      const next = entry(issueExecutionAdmissionReceiptV2({ ...claim, format: 2, witnessId: cfg.roots.witnessId,
+        sequence: state.entries.length + 1, previousReceiptDigest: previous.digest, observedAt: now,
+        migrationDigest: state.migrationDigest, sealedSegmentDigest: state.manifestHead }, cfg.roots, key));
+      const seal = (offset + 1) % ADMISSION_SEGMENT_CAPACITY === 0
+        ? signed(sealBody(state, state.sealed + 1, [...state.entries.slice(-(ADMISSION_SEGMENT_CAPACITY - 1)), next]), SEGMENT_DOMAIN, key)
+        : undefined;
+      try {
+        db.exec('BEGIN EXCLUSIVE');
+        db.prepare('INSERT INTO admission_records VALUES (?, ?)').run(next.receipt.payload.sequence, canonical(next.receipt));
+        if (seal) db.prepare('INSERT INTO admission_seals VALUES (?, ?)').run(seal.payload.segment, canonical(seal));
+        db.exec('COMMIT');
+        checkIdentity();
+        append(state, next);
+        if (seal) { state.manifestHead = hash(seal); state.sealed++; }
+      } catch (error) {
+        failed = true;
+        try { db.exec('ROLLBACK'); } catch { /* A commit may already have succeeded; never retry activation. */ }
+        throw error;
+      }
+      return { receipt: structuredClone(next.receipt), disposition: 'new' };
+    },
+  };
+}

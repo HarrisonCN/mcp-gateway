@@ -75,3 +75,78 @@ sigilrail pq execution-admission inspect-archive /private/admission-backup.sqlit
 ```
 
 A successful result states whether the supplied floor is exact or an ancestor. It always says overall completeness is unknown and does not determine whether the artifact matches live state or is safe to activate. A temporary I/O failure, unavailable history, wrong digest, or missing floor must not be interpreted as a previously unseen operation. No command archives a live stream, rotates it, reinitializes history or deletes stored operations.
+
+## Admission V2: transactional history segments (opt-in)
+
+V2 uses the same protected TLS peer, authenticated workload proofs, local intent,
+one-time nonce-bound activation, final authorization and audit checks. Both
+reader and writer profiles must pin the same `migrationDigest`. The V2 service
+does not serve legacy V1 routes. The Gateway stores the same exact sequence and
+digest pair; V1 and V2 wire schemas impose distinct numeric limits. V2 can
+return an original V1 receipt for history, but can activate only a fresh V2
+receipt. It does not grant authorization or prove an upstream outcome.
+
+### Maintenance-window migration
+
+1. Stop the old admission service and the protected Gateway. Fence retired
+   binaries, replicas and old backups operationally: revoke their access to the
+   serving credentials and never route to them again. A current binary rejects
+   V1 writes against the frozen file; a pre-migration binary or unmarked old
+   backup is **not** fenced by SQLite's version marker.
+2. Independently retain the exact signed terminal V1 receipt. In the protected
+   service configuration, set `db` to a new absolute pathname and add
+   `"v2": {"migrationReceiptFile": "/custody/v1-terminal.json"}`. Keep the same
+   pinned stream, signing identity, key and scopes.
+3. Run this explicit maintenance command. It verifies and freezes the terminal
+   V1 history, reads a bounded detached copy, binds the digest of those exact
+   bytes and the original operation index, and commits the V2 successor in
+   one SQLite transaction. It neither deletes the V1 file nor overwrites an
+   existing target. Retain the frozen V1 file. A crash can leave an empty or
+   incomplete destination; do not activate it. Re-run from the verified frozen
+   source to a fresh destination after inspection.
+
+```bash
+sigilrail pq execution-admission migrate-v2 /private/v2-staging.json /private/admission-v1.sqlite --json
+```
+
+4. Verify the migration result. Put its `migrationDigest` in the protected
+   service config under `v2` and at the top level of **both** Gateway client
+   profiles. Start the new service, then the Gateway. The service replays the
+   authenticated V1 prefix, V2 receipt chain and each required segment seal
+   before accepting requests. If the required chain is damaged it refuses to
+   start rather than treating missing operations as unseen.
+
+### Segment and recovery boundaries
+
+The service retains the original 1–512 V1 decisions and up to four additional
+segments of 512 V2 decisions (at most 2,560 total, 24 MiB DB budget).
+These are logical segments in **one SQLite database**, not detached archive
+files; no history is pruned. A full segment's terminal receipt and hybrid seal
+commit together in SQLite rollback-journal mode. The seal commits to the
+segment content, exact index and previous manifest. The next receipt binds the
+latest sealed manifest. Startup verifies the complete retained chain and
+rebuilds the exact index. The live process keeps an exclusive SQLite writer
+connection; this assumes a private POSIX path and a trusted local file owner.
+Do not edit or replace the live database. Other filesystems, multiple
+independent writers and distributed fencing are not supported. Disk headroom
+is not a physical reservation or guaranteed durable business outcome.
+
+The offline recovery custodian may advance a pin against a stopped, protected
+database copy and a signed V2 receipt. Use the actual currently retained
+receipt (the terminal V1 receipt when no subsequent pin exists); the command
+checks both receipts against the exact authenticated history and creates a
+**new** output file without replacing the old pin. It does not expose a signing
+key or activate a database. Keep the newest pin in storage independent of
+Gateway and Admission backups, then provision it with `retainedReceiptFile`
+on restart. Do not select an older pin after recovery.
+
+```bash
+sigilrail pq execution-admission retain-v2-floor /recovery/v2-backup.sqlite /recovery/reader.json /recovery/scopes.json /recovery/v1-terminal.json /custody/current.json /recovery/candidate.json /custody/next.json --json
+```
+
+No automatic external pin advance, detached V2 archival activation or per-dispatch
+third-domain confirmation is provided. If both Gateway and admission stores
+roll back, decisions newer than the independently retained pin can be lost.
+If all trusted boundaries roll back together, there is no internal way to
+prove completeness. Historical lookup never reactivates dispatch; if local
+execution evidence is unavailable the external outcome remains unknown.

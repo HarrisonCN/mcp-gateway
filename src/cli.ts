@@ -1087,6 +1087,22 @@ for (const [command, subcommand] of [
   });
 }
 
+trustCommand(executionAdmissionCmd.command('migrate-v2 <config> <v1-database>'))
+  .action(async (config: string, v1: string) => {
+    try {
+      const { migrateExecutionAdmissionService } = await import('./security/execution-admission-service.js');
+      console.log(JSON.stringify({ ok: true, ...migrateExecutionAdmissionService(config, v1) }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionAdmissionMigrationRefused' })); process.exitCode = 1; }
+  });
+
+trustCommand(executionAdmissionCmd.command('retain-v2-floor <database> <reader-profile> <scopes-file> <migration-receipt> <current-receipt> <candidate-receipt> <new-pin>'))
+  .action(async (db: string, reader: string, scopes: string, migration: string, current: string, candidate: string, output: string) => {
+    try {
+      const { retainExecutionAdmissionV2FloorFiles } = await import('./security/execution-admission-service.js');
+      console.log(JSON.stringify({ ok: true, ...retainExecutionAdmissionV2FloorFiles(db, reader, scopes, migration, current, candidate, output) }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionAdmissionFloorAdvanceRefused' })); process.exitCode = 1; }
+  });
+
 trustCommand(executionAdmissionCmd.command('inspect <database> <reader-profile> <scopes-file>'))
   .option('--retained-receipt <file>', 'An independently retained signed admission receipt')
   .action(async (db: string, reader: string, scopes: string, options: { retainedReceipt?: string }) => {
