@@ -11,14 +11,14 @@ import { digestHex, hash } from './witness-v2.js';
 import {
   attestExecutionAdmission, executionAdmissionClaim, ExecutionAdmissionConflict, executionAdmissionFloor, executionAdmissionLookup,
   executionAdmissionNonce, executionAdmissionScope, executionAdmissionTransaction, initializeExecutionAdmission, inspectExecutionAdmission,
-  verifyExecutionAdmissionResponse, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor, type ExecutionAdmissionLookup,
-  type ExecutionAdmissionReceipt, type ExecutionAdmissionResult,
+  executionAdmissionReceiptDigest, verifyExecutionAdmissionReceipt, verifyExecutionAdmissionResponse, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor, type ExecutionAdmissionLookup,
+  type ExecutionAdmissionReceipt, type ExecutionAdmissionResult, type ExecutionAdmissionRoots,
 } from './execution-admission.js';
 
 const config = z.object({
   port: servicePort, tls: serviceTls, db: trustPath, signingKeyFile: trustPath,
   witnessId: trustId, stream: z.uuidv4(), witnessKeyDigest: digestHex,
-  scopes: z.array(executionAdmissionScope).min(1).max(64), claimTokenSha256: digestHex, readTokenSha256: digestHex,
+  scopes: z.array(executionAdmissionScope).min(1).max(64), retainedReceiptFile: trustPath.optional(), claimTokenSha256: digestHex, readTokenSha256: digestHex,
 }).strict();
 const requestBase = { nonce: executionAdmissionNonce, floor: executionAdmissionFloor.optional() };
 const claimRequest = z.object({ ...requestBase, input: executionAdmissionClaim }).strict();
@@ -30,7 +30,9 @@ function setup(file: string) {
   if (c.claimTokenSha256 === c.readTokenSha256 || hash(publicKey) !== c.witnessKeyDigest || publicKey.mldsa.alg !== 'ml-dsa-65') {
     throw new Error('Invalid admission service provisioning');
   }
-  return { c, privateKey, store: { db: c.db, scopes: c.scopes, roots: { stream: c.stream, witnessId: c.witnessId, publicKey } } };
+  const roots = { stream: c.stream, witnessId: c.witnessId, publicKey };
+  const retainedFloor = c.retainedReceiptFile ? readRetainedExecutionAdmissionFloor(c.retainedReceiptFile, roots) : undefined;
+  return { c, privateKey, store: { db: c.db, scopes: c.scopes, roots, retainedFloor } };
 }
 
 export function initExecutionAdmissionService(file: string) {
@@ -81,11 +83,23 @@ export function executionAdmissionClientRoots(file: string) {
   return { endpoint, roots: { ...expected, publicKey } };
 }
 
-/** Offline inspection: no service network calls, daemon signing key, or repair. */
-export function inspectExecutionAdmissionFiles(db: string, readerProfile: string, scopesFile: string) {
+export function readRetainedExecutionAdmissionFloor(file: string, roots: ExecutionAdmissionRoots): ExecutionAdmissionFloor {
+  const receipt = verifyExecutionAdmissionReceipt(JSON.parse(protectedText(file, 8192, false)), roots);
+  return Object.freeze({ sequence: receipt.payload.sequence, digest: executionAdmissionReceiptDigest(receipt) });
+}
+
+export function readExecutionAdmissionInspectionInputs(readerProfile: string, scopesFile: string) {
   const { roots } = executionAdmissionClientRoots(readerProfile);
   const scopes = z.array(executionAdmissionScope).min(1).max(64).parse(JSON.parse(protectedText(scopesFile, 64 * 1024, false)));
-  return inspectExecutionAdmission({ db, roots, scopes });
+  return { roots, scopes };
+}
+
+/** Offline inspection: no service network calls, daemon signing key, or repair. */
+export function inspectExecutionAdmissionFiles(db: string, readerProfile: string, scopesFile: string, retainedReceiptFile?: string) {
+  const { roots, scopes } = readExecutionAdmissionInspectionInputs(readerProfile, scopesFile);
+  const retainedFloor = retainedReceiptFile ? readRetainedExecutionAdmissionFloor(retainedReceiptFile, roots) : undefined;
+  const verified = inspectExecutionAdmission({ db, roots, scopes, retainedFloor });
+  return { ...verified, history: 'verified-v1-local-prefix', independentFloor: retainedFloor ? 'matched' : 'not-provided' };
 }
 
 type AdmissionEndpoint = ReturnType<typeof executionAdmissionClientRoots>;
