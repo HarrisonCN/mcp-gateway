@@ -115,6 +115,8 @@ Development source includes an experimental, independently operated hybrid witne
 
 Phase VIII.1 adds opt-in runtime checks for directly authenticated REST and MCP tool calls. [Scope and limitations](docs/v18/security-runtime-enforcement-phase8.md)
 
+R1.1 extracts a shared final dispatch boundary and adds a runnable non-MCP example. [Architecture and limits](docs/architecture/runtime-execution-r1.md)
+
 [Phase II design and limits](docs/v18/security-trust-phase2.md) · [PQ TLS configuration](docs/guides/pq-tls.md) ·
 [PQ identity](docs/guides/pq-identity.md) · [Threat model](docs/security/threat-model.md)
 

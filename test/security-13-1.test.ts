@@ -4,6 +4,7 @@
  *  - P0-2 per-module failure policies (security modules fail closed, analytics open, presentation degrade);
  *  - P1-1 module runtime failures are per gateway, not per process.
  */
+import { executionContext } from '../src/runtime/execution.js';
 import { describe, it, expect, afterEach } from 'vitest';
 import { ToolInvoker, ERR_MODULE_UNAVAILABLE, type InvokeContext } from '../src/gateway/invoker.js';
 import { MetricsCollector } from '../src/monitor/index.js';
@@ -148,7 +149,11 @@ describe('P0-1: final authorization after a reroute (13.1)', () => {
     const moved = await send(ctx(undefined, { serverId: 'canary', authorizedTarget: frozen }), 'canary');
     expect(moved.error?.code).toBe(ERR_FORBIDDEN);
     expect(sent).toEqual([]);
-    expect((await send(ctx(undefined, { authorizedTarget: frozen }), 'stable')).success).toBe(true);
+    expect((await send(ctx(undefined, { authorizedTarget: frozen }), 'stable')).success).toBe(false);
+    expect(sent).toEqual([]);
+    const execution = executionContext({ target: frozen, tenant: 't1' });
+    expect((await send(ctx(undefined, { authorizedTarget: frozen, execution }), 'stable')).success).toBe(true);
+    expect(sent).toEqual(['stable/echo']);
   });
 });
 

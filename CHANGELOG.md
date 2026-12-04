@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Bind covered Gateway and API upstream dispatches to a shared execution context; recheck after queueing and restrict controlled non-MCP requests. [Architecture notes](docs/architecture/runtime-execution-r1.md)
+
 - Add opt-in Phase VIII.1 runtime checks for direct API-key-authenticated Gateway tool calls, with nonce-bound freshness, a persistent replica floor and post-queue enforcement. [Operational boundaries](docs/v18/security-runtime-enforcement-phase8.md)
 
 - Add an opt-in independent hybrid Witness, V1 terminal migration, recoverable V2 publication and operator-bound durable retries. [Deployment guide](docs/v18/security-distributed-trust-phase7.md)

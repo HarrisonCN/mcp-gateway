@@ -49,11 +49,168 @@
           ]
         },
         "apiUpstreams": {
-          "$comment": "unchanged from schema v11 (validated by the runtime schema)",
-          "type": [
-            "object",
-            "array"
-          ]
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                  },
+                  "url": {
+                    "type": "string",
+                    "format": "uri"
+                  },
+                  "destinationPolicy": {
+                    "type": "string",
+                    "enum": [
+                      "configured-origin",
+                      "loopback-only"
+                    ]
+                  },
+                  "headers": {
+                    "default": {},
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "timeoutMs": {
+                    "default": 15000,
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 120000
+                  },
+                  "kind": {
+                    "type": "string",
+                    "const": "graphql"
+                  },
+                  "operations": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "document": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "document"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "url",
+                  "kind",
+                  "operations"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                  },
+                  "url": {
+                    "type": "string",
+                    "format": "uri"
+                  },
+                  "destinationPolicy": {
+                    "type": "string",
+                    "enum": [
+                      "configured-origin",
+                      "loopback-only"
+                    ]
+                  },
+                  "headers": {
+                    "default": {},
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "timeoutMs": {
+                    "default": 15000,
+                    "type": "integer",
+                    "minimum": 100,
+                    "maximum": 120000
+                  },
+                  "kind": {
+                    "type": "string",
+                    "const": "grpc"
+                  },
+                  "methods": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "service": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][\\w.]*$"
+                        },
+                        "method": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_]\\w*$"
+                        },
+                        "inputSchema": {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {}
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "service",
+                        "method"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "url",
+                  "kind",
+                  "methods"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "description": "Operator-configured GraphQL or Connect JSON operations. Loopback-only requires literal 127.0.0.1 and refuses authority override headers at runtime."
         },
         "approvalFlows": {
           "$comment": "unchanged from schema v11 (validated by the runtime schema)",

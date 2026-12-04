@@ -15,11 +15,16 @@ beforeAll(async () => {
       const body = raw ? JSON.parse(raw) : undefined;
       seen.push({ path: req.url!, headers: req.headers, body });
       res.setHeader('content-type', 'application/json');
+      if (req.url === '/relocated') {
+        res.statusCode = 308;
+        res.setHeader('location', '/graphql');
+        return void res.end();
+      }
       if (req.url === '/graphql') {
         if (body.variables.id === 'bad') return void res.end(JSON.stringify({ errors: [{ message: 'not found' }], data: null }));
         return void res.end(JSON.stringify({ data: { product: { id: body.variables.id, title: 'Mug' } } }));
       }
-      if (req.url === '/billing.v1.Invoices/Get') {
+      if (req.url === '/billing.v1.Invoices/Get' || req.url === '/connect/billing.v1.Invoices/Get?format=json') {
         if (body.id === 'x') return void ((res.statusCode = 404), res.end(JSON.stringify({ code: 'not_found', message: 'no invoice x' })));
         return void res.end(JSON.stringify({ id: body.id, total: 42 }));
       }
@@ -77,11 +82,33 @@ describe('GraphQL / gRPC upstreams (6.1)', () => {
     expect(down).toMatchObject({ success: false, error: { code: 'unavailable' } });
   });
 
+  it('preserves the base path and query when joining a registered Connect method', async () => {
+    const config = cfg();
+    config.apiUpstreams[1].url = url + '/connect///?format=json';
+    const before = seen.length;
+    expect(await callApiUpstream(config, 'billing.getInvoice', { id: 'i10' })).toMatchObject({
+      success: true, result: { id: 'i10', total: 42 },
+    });
+    expect(seen.slice(before).map(request => request.path)).toEqual(['/connect/billing.v1.Invoices/Get?format=json']);
+  });
+
   it('validates config (kinds, duplicates, names)', () => {
     expect(() => validateConfig({ servers: [], features: { apiUpstreams: cfg().apiUpstreams } })).not.toThrow(); // 10.0: schema v10
     expect(() => ApiUpstreamsSchema.parse([{ id: 'a', kind: 'soap', url: 'http://x' }])).toThrow();
     expect(() => ApiUpstreamsSchema.parse([{ id: 'a', kind: 'grpc', url: 'http://x', methods: [{ name: 'm', service: 's', method: 'M' }] }, { id: 'a', kind: 'grpc', url: 'http://x', methods: [{ name: 'm', service: 's', method: 'M' }] }])).toThrow(/duplicate upstream id/);
     expect(() => ApiUpstreamsSchema.parse([{ id: 'a b', kind: 'graphql', url: 'http://x', operations: [{ name: 'q', document: '{ x }' }] }])).toThrow();
+  });
+
+  it('restricts controlled endpoints to the configured literal origin and does not follow relocations', async () => {
+    const config = cfg();
+    const [shop] = config.apiUpstreams;
+    shop.destinationPolicy = 'loopback-only';
+    expect(() => ApiUpstreamsSchema.parse([{ ...shop, url: 'http://localhost:9000/graphql' }])).toThrow();
+    expect(() => ApiUpstreamsSchema.parse([{ ...shop, headers: { Host: 'local-sidecar' } }])).toThrow();
+    const before = seen.length;
+    shop.url = url + '/relocated';
+    expect(await callApiUpstream(config, 'shop.product', { id: 'checked' })).toMatchObject({ success: false, error: { code: 'unavailable' } });
+    expect(seen.slice(before).map(s => s.path)).toEqual(['/relocated']);
   });
 
   it('admin API: list and call', async () => {
