@@ -1,4 +1,11 @@
-import { dispatchRefusal, executionContext, type ExecutionContext } from '../runtime/execution.js';
+import { callHookPlan } from '../gateway/hooks.js';
+import { authorize, clientPrincipal } from '../auth/authorizer.js';
+import { evaluatePolicy } from '../policy/tool-policy.js';
+import { challengeInput, workloadArgumentsDigest, workloadCall, WorkloadProofs } from '../security/workload-proof.js';
+import type { WorkloadBinding } from '../security/runtime-trust.js';
+import type { FeatureContext } from '../gateway/features.js';
+import type { Router } from 'express';
+import { dispatchRefusal, executionContext, executionPermit, type ExecutionContext } from '../runtime/execution.js';
 import { readBoundedJson, ResponseTooLarge } from '../transport/bounded-json.js';
 /**
  * GraphQL / gRPC upstreams (6.1): expose GraphQL operations and gRPC methods as tools, without an MCP server.
@@ -89,7 +96,7 @@ export type CallOutcome = { success: true; result: unknown; durationMs: number }
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
-type Gate = (upstream: Upstream, operation: string) => string | undefined;
+type Gate = (upstream: Upstream, operation: string, url: string, serialized: string) => string | undefined;
 
 /** Call `<upstream>.<operation>`; `fetchImpl` is injectable for tests. */
 export async function callApiUpstream(cfg: GatewayConfig, tool: string, args: Record<string, unknown>, fetchImpl: typeof fetch = fetch): Promise<CallOutcome | undefined> {
@@ -125,7 +132,7 @@ async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<
   }
   const serialized = JSON.stringify(body);
   if (Buffer.byteLength(serialized) > MAX_REQUEST_BYTES) return fail('request_too_large', 'API upstream request is too large');
-  const denied = authorizeDispatch?.(u, name);
+  const denied = authorizeDispatch?.(u, name, url, serialized);
   if (denied) return fail('dispatch_denied', denied);
   let res: Response;
   const deadline = AbortSignal.timeout(u.timeoutMs);
@@ -157,8 +164,85 @@ async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<
   return { success: true, result: json, durationMs: Date.now() - t0 };
 }
 
+function mountWorkload(router: Router, ctx: FeatureContext) {
+  const trust = ctx.workloadTrust;
+  const network = ctx.net;
+  if (!trust?.workloadAudience || !network) return;
+  const proofs = new WorkloadProofs(trust);
+  let inFlight = 0;
+  const loopback = (address?: string) => address === '127.0.0.1' || address === '::ffff:127.0.0.1';
+  const allowed = (cfg: GatewayConfig, bind: WorkloadBinding) => {
+    // Don't claim compatibility with policies this first loopback adapter cannot yet evaluate.
+    if (!cfg.runtimeTrust || cfg.host !== '127.0.0.1' || cfg.postQuantumTls?.mode === 'require' ||
+        cfg.postQuantumTls?.runtimePolicy || cfg.mtls || cfg.compliance || cfg.policyEngine || cfg.dlp ||
+        cfg.sanitize || cfg.confidential || cfg.privacy || cfg.approvalFlows ||
+        cfg.tenancy?.isolation || cfg.plugins?.length || cfg.quotas || cfg.costs ||
+        cfg.policy?.outputFilter || cfg.policy?.toolSchemas || cfg.policy?.toolDescriptions) return false;
+    const modules = ctx.kernel?.();
+    const plan = callHookPlan(cfg, id => modules?.find(module => module.id === id && module.state === 'failed')?.error);
+    if (plan.closed.length || plan.hooks.some(hook => hook.before || hook.after)) return false;
+    const upstream = upstreams(cfg).find(u => u.id === bind.upstream);
+    return upstream?.kind === 'grpc' && upstream.destinationPolicy === 'loopback-only' &&
+      upstream.timeoutMs <= 10_000 && upstream.methods.some(m => m.name === bind.operation &&
+        m.service === bind.service && m.method === bind.method);
+  };
+  router.post('/challenge', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!loopback(req.socket.remoteAddress)) return void res.sendStatus(403);
+    const input = challengeInput.safeParse(req.body);
+    const generation = ctx.reloadState?.().generation;
+    if (!input.success || generation === undefined) return void res.sendStatus(400);
+    const cfg = ctx.config();
+    const challenge = proofs.issue(input.data.workload, input.data.argumentsDigest, generation, w => allowed(cfg, w));
+    if (!challenge) return void res.status(403).json({ error: 'workload-not-authorized' });
+    res.json(challenge);
+  });
+  router.post('/call', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!loopback(req.socket.remoteAddress)) return void res.sendStatus(403);
+    const input = workloadCall.safeParse(req.body);
+    const generation = ctx.reloadState?.().generation;
+    if (!input.success || generation === undefined) return void res.sendStatus(400);
+    if (inFlight >= 8) return void res.sendStatus(429);
+    const cfg = ctx.config();
+    const authenticated = proofs.verify(input.data, generation, w => allowed(cfg, w));
+    if (!authenticated) return void res.status(403).json({ error: 'workload-not-authorized' });
+    const { binding, challenge, until } = authenticated;
+    const params = input.data.arguments as Record<string, unknown>; // verified bounded JSON object
+    const principal = clientPrincipal('workload:' + binding.id, { servers: [binding.upstream], tools: [binding.operation] });
+    const approved = executionContext({ target: { principal: principal.id, serverId: binding.upstream,
+      name: binding.operation, kind: 'workload-connect' }, subject: binding.subject, tenant: binding.tenant, generation });
+    const permitted = () => ctx.config() === cfg && allowed(cfg, binding) && performance.now() < until &&
+      !!trust.workloadKey(binding) &&
+      !authorize(principal, { serverId: binding.upstream, name: binding.operation, kind: 'tool' }) &&
+      evaluatePolicy(cfg.policy, { clientId: principal.id, serverId: binding.upstream, tool: binding.operation, args: params }).effect === 'allow';
+    if (!permitted()) return void res.status(403).json({ error: 'workload-not-authorized' });
+    const permit = executionPermit(approved, permitted);
+    const controller = new AbortController();
+    const disconnected = () => { if (!res.writableFinished) controller.abort(); };
+    res.once('close', disconnected);
+    inFlight++;
+    try {
+      const out = await invokeApiUpstream(cfg, challenge.operation, params, network.fetch, (upstream, op, url, encoded) => {
+        if (url !== challenge.target || workloadArgumentsDigest(JSON.parse(encoded)) !== challenge.argumentsDigest) return 'workload-dispatch-mismatch';
+        const actual: ExecutionContext = { ...approved, target: { ...approved.target, serverId: upstream.id, name: op },
+          generation: ctx.reloadState?.().generation };
+        return permit.consume(actual, controller.signal) ? undefined : 'workload-not-authorized';
+      }, controller.signal);
+      if (res.destroyed) return;
+      if (!out || (!out.success && out.error.code === 'dispatch_denied')) return void res.status(403).json({ error: 'workload-not-authorized' });
+      if (!out.success) return void res.status(502).json({ error: 'workload-upstream-failed' });
+      res.json({ success: true, result: out.result });
+    } finally {
+      inFlight--;
+      res.off('close', disconnected);
+    }
+  });
+}
+
 registerFeature({
   id: 'api-upstreams',
+  mountWorkload,
   since: '6.1.0',
   summary: 'GraphQL and gRPC (Connect / JSON transcoding) upstreams exposed as tools',
   mount: (router, ctx) => {

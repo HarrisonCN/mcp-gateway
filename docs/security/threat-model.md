@@ -268,4 +268,6 @@ The Authority and Witness have separate service identities and signing keys. Sin
 
 Phase VIII.1 denies covered tool dispatch when trust is unavailable, expired, or the bound key is ineligible. A compromised API key still has the permissions of its bound subject until revocation or credential change; runtime key possession is not proven. Restoring all service, replica and operator checkpoints together remains outside the rollback guarantee. [Phase VIII.1 security boundaries](../v18/security-runtime-enforcement-phase8.md)
 
+The R1.2 workload route uses a distinct hybrid proof domain, replay prevention in a bounded local challenge book and exact resource/destination scoping. It cannot safely inherit unimplemented MCP or remote transport policies, and dispatch already sent cannot be retracted. See [R1.2 scope](../architecture/universal-runtime-r1-2.md).
+
 R1 rejects redirect-based destination changes and bounds the GraphQL/Connect JSON exchange. The legacy configured-host mode still trusts the operator and its DNS environment. Strict witnessed mode does not dispatch these admin operations. [R1 dispatch boundaries](../architecture/runtime-execution-r1.md)

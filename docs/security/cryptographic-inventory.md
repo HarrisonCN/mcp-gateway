@@ -86,3 +86,5 @@ Receipt v1 and its signature context are unchanged; they still do not provide ne
 Phase VII adds two application contexts, `sigilrail-trust-authority-candidate:v2` (Ed25519) and `sigilrail-trust-witness-receipt:v2` (Ed25519 and native ML-DSA-65). SHA-256 binds roots, snapshots, requests and predecessors. [Phase VII security boundaries](../v18/security-distributed-trust-phase7.md)
 
 Phase VIII.1 adds the hybrid `sigilrail-trust-freshness:v1` application context, a bounded nonce lease and a SHA-256 receipt/revision floor. [Phase VIII.1 security boundaries](../v18/security-runtime-enforcement-phase8.md)
+
+R1.2 uses native Ed25519 plus ML-DSA-65 for `sigilrail-workload-connect-proof:v1` under the separate witnessed `workload-identity` purpose. This is application authentication, not a TLS key exchange. See [R1.2 proof scope](../architecture/universal-runtime-r1-2.md).

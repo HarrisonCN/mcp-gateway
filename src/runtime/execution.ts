@@ -40,3 +40,15 @@ export function dispatchRefusal(
       approved.delegation.some((actor, i) => actor !== candidate.delegation[i])) return 'identity-changed-after-authorization';
   return undefined;
 }
+
+/** In-process, single-dispatch permit. A caller must first complete its authentication and business policy checks. */
+export function executionPermit(approved: ExecutionContext, authorizeNow: () => boolean) {
+  let spent = false;
+  return Object.freeze({
+    consume(current: ExecutionContext, signal?: AbortSignal): boolean {
+      if (spent) return false;
+      spent = true;
+      return !dispatchRefusal(approved, current, signal) && authorizeNow();
+    },
+  });
+}

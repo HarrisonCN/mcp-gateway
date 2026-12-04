@@ -300,6 +300,9 @@ export class Gateway {
     }
     const runtimeTrust: RuntimeTrust | undefined = this.config.runtimeTrust
       ? new (await import('../security/runtime-trust.js')).RuntimeTrust(this.config.runtimeTrust.settingsFile) : undefined;
+    if (runtimeTrust?.workloadAudience && this.config.host !== '127.0.0.1') {
+      throw new Error('Workload proof ingress requires explicit IPv4 loopback binding');
+    }
     this.started = true;
     logger.setLevel(this.config.logLevel ?? 'info');
     this.stateStore = this.options.stateStore ?? createStateStore(this.config.state, this.config.configDir ?? process.cwd());
@@ -536,6 +539,9 @@ export class Gateway {
       this.app.use(this.mcp.router());
     }
 
+    if (runtimeTrust?.workloadAudience) {
+      this.app.use('/api/v1/workload/api-upstreams', express.json({ limit: 16 * 1024, inflate: false }));
+    }
     this.app.use((req, res, next) => this.jsonParser(req, res, next));
 
     // Live dashboard data: GET /api/v1/stats and the /api/v1/events SSE stream.
@@ -628,6 +634,7 @@ export class Gateway {
         isOperator: (req) => this.router!.isOperator(req),
         context: {
           instanceScope: this.instanceScope,
+          workloadTrust: runtimeTrust,
           config: () => this.config,
           upstreamTls: () => ({ manager: this.mtls, config: this.gens.current.config }),
           upstreamServers: () => this.registry.getAllServers(),
