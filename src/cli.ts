@@ -946,11 +946,14 @@ durableTrustOptions(pqTrustCmd.command('apply <snapshot>').description('Import a
 durableTrustOptions(pqTrustCmd.command('verify').description('Verify the local store against the independently pinned current receipt'))
   .action((opts: DurableTrustCliOptions) => durableTrustCli(opts));
 
+const trustCommand = (cmd: Command) => cmd.option('--json', 'Print machine-readable startup information');
 const pqAuthority = pqCmd.command('authority').description('Operate a local single-writer trust authority');
-for (const command of ['init', 'start'] as const) {
-  pqAuthority.command(command + ' <config>')
+for (const [command, subcommand] of [
+  ['init', trustCommand(pqAuthority.command('init <config>'))],
+  ['start', trustCommand(pqAuthority.command('start <config>'))],
+] as const) {
+  subcommand
     .description(command === 'init' ? 'Exclusively create an empty store and print the initial pin' : 'Start the loopback authority using a preprovisioned store and independent pin')
-    .option('--json', 'Print startup or bootstrap status as JSON')
     .action(async (file: string, opts: { json?: boolean }) => {
       try {
         const { initializeLocalAuthority, startLocalAuthority } = await import('./security/trust-authority.js');
@@ -970,6 +973,61 @@ for (const command of ['init', 'start'] as const) {
       }
     });
 }
+
+pqAuthority.command('migrate <config>').description('Verify the V1 terminal and independently provisioned V2 roots')
+  .option('--commit', 'Commit the minimum receipt version to a separately backed-up authority database')
+  .option('--json', 'Print machine-readable result').action(async (file: string, opts: { commit?: boolean }) => {
+    try {
+      const { migrateLocalAuthority } = await import('./security/trust-authority.js');
+      console.log(JSON.stringify(migrateLocalAuthority(file, opts.commit === true)));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'MigrationRejected' })); process.exitCode = 1; }
+  });
+
+const pqWitness = pqCmd.command('witness').description('Operate an independent local TLS hybrid trust witness');
+for (const [command, subcommand] of [
+  ['init', trustCommand(pqWitness.command('init <config>'))],
+  ['start', trustCommand(pqWitness.command('start <config>'))],
+] as const) {
+  subcommand.description(command === 'init' ? 'Exclusively provision witness decisions and anchor' : 'Serve the independent witness via TLS 1.3')
+    .action(async (file: string) => {
+      try {
+        const w = await import('./security/witness-service.js');
+        if (command === 'init') console.log(JSON.stringify(w.initializeWitness(file)));
+        else {
+          const addr = (await w.startWitness(file)).address();
+          if (!addr || typeof addr === 'string') throw new Error('Invalid witness listener');
+          console.log(JSON.stringify({ ok: true, host: addr.address, port: addr.port }));
+        }
+      } catch { console.error(JSON.stringify({ ok: false, problem: 'WitnessUnavailable' })); process.exitCode = 1; }
+    });
+}
+pqWitness.command('status <reader-config>').description('Query the authenticated witness with a read credential')
+  .option('--json', 'Print machine-readable status').action(async (file: string) => {
+    try {
+      const { protectedText } = await import('./security/trust-service-io.js');
+      const { independentWitness, witnessHead } = await import('./security/authority-publication.js');
+      const cfg = independentWitness.parse(JSON.parse(protectedText(file, 32768, true)));
+      const head = await witnessHead(cfg);
+      console.log(JSON.stringify({ ok: true, witnessId: cfg.roots.witnessId, receiptVersion: 2, revision: head?.receipt.payload.revision ?? null }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'WitnessUnavailable' })); process.exitCode = 1; }
+  });
+pqWitness.command('verify <publication>').description('Verify V2 signatures, roots and the independently supplied predecessor')
+  .requiredOption('--roots <file>', 'Protected independently provisioned public roots JSON')
+  .option('--previous <file>', 'Previous witnessed publication').option('--previous-sha256 <hex>', 'Independent pin of the previous publication file')
+  .option('--json', 'Print machine-readable result').action(async (file: string, opts: { roots: string; previous?: string; previousSha256?: string }) => {
+    try {
+      const { readBoundedJson } = await import('./security/trusted-input.js');
+      const { protectedText } = await import('./security/trust-service-io.js');
+      const { checkWitnessTransition, verifyPublication, witnessRoots } = await import('./security/witness-v2.js');
+      const { MAX_PUBLICATION } = await import('./security/witness-log.js');
+      const roots = witnessRoots.parse(JSON.parse(protectedText(opts.roots, 32768, false)));
+      if (!!opts.previous !== !!opts.previousSha256) throw new Error('Predecessor pin required');
+      const p = verifyPublication(readBoundedJson(file, MAX_PUBLICATION), roots);
+      const prev = opts.previous ? verifyPublication(readBoundedJson(opts.previous, MAX_PUBLICATION, opts.previousSha256), roots) : undefined;
+      checkWitnessTransition(prev, p.candidate, roots);
+      console.log(JSON.stringify({ ok: true, revision: p.receipt.payload.revision, snapshotDigest: p.receipt.payload.snapshotDigest }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'WitnessRejected' })); process.exitCode = 1; }
+  });
 
 pqCmd.command('audit').description('Offline post-quantum audit operations')
   .command('verify <checkpoints>')

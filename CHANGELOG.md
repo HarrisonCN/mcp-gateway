@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Add an opt-in independent hybrid Witness, V1 terminal migration, recoverable V2 publication and operator-bound durable retries. [Deployment guide](docs/v18/security-distributed-trust-phase7.md)
+
 ### Changed
 
 - The project is now called **Sigilrail** (formerly mcp-gateway). New logo and brand assets in `assets/brand/`,

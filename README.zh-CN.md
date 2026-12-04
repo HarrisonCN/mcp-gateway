@@ -82,11 +82,11 @@ npm 当前发布版本为 **17.1.2**。[GitHub 稳定发行版](https://github.c
 | 版本线 | 从哪安装 | 适合什么用途 |
 |---|---|---|
 | 17.x | npm 稳定包；[部署前核对镜像标签](docs/deployment.md#images-and-tags) | 日常 MCP 路由、权限控制与运维 |
-| 18.0 RC | [GitHub 预发布和校验文件](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0-rc.1)；下方 GHCR 精确标签 | 仅用于预发环境和兼容性测试 |
+| 18.0 RC | [GitHub 预发布和校验文件](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0-rc.2)；下方 GHCR 精确标签 | 仅用于预发环境和兼容性测试 |
 | 维护版本 | [版本与支持策略](docs/versions.md) | 安全修复回补与迁移 |
 
 ```bash
-docker pull ghcr.io/harrisoncn/mcp-gateway:18.0.0-rc.1
+docker pull ghcr.io/harrisoncn/mcp-gateway:18.0.0-rc.2
 ```
 
 17 系列由项目所有者决定发布；外部安全审查与专用硬件长稳测试尚未进行。
@@ -106,6 +106,8 @@ Docker、Helm、反向代理和安全加固见[部署指南](docs/deployment.md)
 
 混合密钥协商不等同于后量子证书认证。外部代理终止 TLS 时，上游配置也不能证明客户端到网关的链路。
 项目**尚未经过独立第三方安全审计**；18.0 正式版所需的专用机 72 小时长测、同机基线对比和独立审查仍未完成。
+
+开发分支已加入可独立运行的混合签名见证服务。[部署、验证与恢复说明](docs/v18/security-distributed-trust-phase7.md)
 
 [Phase II 设计与限制](docs/v18/security-trust-phase2.md) · [PQ TLS 配置](docs/guides/pq-tls.md) ·
 [PQ 身份](docs/guides/pq-identity.md) · [威胁模型](docs/security/threat-model.md)

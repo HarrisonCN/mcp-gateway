@@ -59,3 +59,5 @@ independent security review.
 
 See [Phase V durable trust hardening](security-fabric-phase5.md) for the updated
 SQLite recovery assumptions, canonical storage rules, and current limits.
+
+The opt-in successor uses a separately operated hybrid Witness. [Phase VII deployment and recovery](security-distributed-trust-phase7.md)

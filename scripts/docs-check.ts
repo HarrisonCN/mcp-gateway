@@ -399,6 +399,10 @@ async function check(root: string, opts: { external?: boolean }) {
                 i = 2;
               }
             }
+            if (tokens[0] === 'pq' && ['authority', 'witness'].includes(command) && tokens[2] && cli.has(tokens[2])) {
+              command = tokens[2];
+              i = 3;
+            }
             const known = cli.get(command) ?? new Set();
             for (const t of tokens.slice(i)) {
               if (/^[|;&>]/.test(t)) break;

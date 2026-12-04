@@ -54,3 +54,5 @@ The expected revision and digest prevent replay of a committed mutation. The ope
 Run `npm exec -- vitest run test/trust-authority-phase6.test.ts test/durable-trust-phase4.test.ts test/trust-store-phase2.test.ts`. Linux tests include concurrent legitimate updates, role/scope checks, restart of a committed staged successor, refusal to restart a DB restored below its pin, and terminal revocation. They do not model simultaneous rollback of both custody domains, disk-full, key compromise or operational failure of an independent network witness.
 
 Next: independently verified hybrid witness with its own identity and pin, external rollback protection, then multi-Gateway freshness and runtime signing. No formal verification, production readiness, 72-hour hardware soak, equivalent-hardware benchmark or independent security review is claimed.
+
+The opt-in successor uses a separately operated hybrid Witness. [Phase VII deployment and recovery](security-distributed-trust-phase7.md)

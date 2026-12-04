@@ -85,11 +85,11 @@ Current npm release: **17.1.2**. [Stable GitHub release](https://github.com/Harr
 | Track | Install or evaluate | Intended use |
 |---|---|---|
 | 17.x | npm stable package; [verify image tags before deploying](docs/deployment.md#images-and-tags) | Existing MCP routing, access policy and operations |
-| 18.0 RC | [GitHub pre-release and checksums](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0-rc.1); exact GHCR tag below | Staging and compatibility tests only |
+| 18.0 RC | [GitHub pre-release and checksums](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0-rc.2); exact GHCR tag below | Staging and compatibility tests only |
 | Maintained lines | [Version and support policy](docs/versions.md) | Backports and migration options |
 
 ```bash
-docker pull ghcr.io/harrisoncn/mcp-gateway:18.0.0-rc.1
+docker pull ghcr.io/harrisoncn/mcp-gateway:18.0.0-rc.2
 ```
 
 Version 17 was **Released by owner decision; external security review and dedicated-hardware soak not yet performed**.
@@ -110,6 +110,8 @@ only if the runtime can support it and the connection actually negotiated it. Si
 Hybrid TLS key agreement is not the same as post-quantum certificate authentication. The upstream policy does
 not verify client-to-gateway TLS through an external terminator. There has been **no independent third-party audit**;
 a dedicated 72-hour soak, fixed-hardware comparison and independent review remain open for stable 18.0.
+
+Development source includes an experimental, independently operated hybrid witness. [Deployment, tests and recovery](docs/v18/security-distributed-trust-phase7.md)
 
 [Phase II design and limits](docs/v18/security-trust-phase2.md) · [PQ TLS configuration](docs/guides/pq-tls.md) ·
 [PQ identity](docs/guides/pq-identity.md) · [Threat model](docs/security/threat-model.md)
