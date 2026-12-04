@@ -5,10 +5,13 @@ import { canonical } from './pq-documents.js';
 import { hybridVerify } from './pq.js';
 import type { RuntimeTrust, WorkloadBinding } from './runtime-trust.js';
 import { trustId } from './trust-store.js';
+import { executionUuid } from './workload-execution-ledger.js';
 import { digestHex, hash } from './witness-v2.js';
 
 const LEGACY_DOMAIN = 'sigilrail-workload-connect-proof:v1';
 const CAPABILITY_DOMAIN = 'sigilrail-workload-capability-proof:v2';
+const STATUS_DOMAIN = 'sigilrail-workload-execution-status:v1';
+export const statusArguments = z.object({ executionId: executionUuid }).strict();
 const MAX_CHALLENGES = 128;
 const TTL_MS = 15_000;
 const algorithm = 'ed25519+ml-dsa-65' as const;
@@ -29,10 +32,12 @@ type LegacyChallenge = ChallengeFields & Readonly<{ format: 1; service: string; 
 type CapabilityChallenge = ChallengeFields & Readonly<{
   format: 2; protocol: 'connect' | 'graphql'; capabilityVersion: number; descriptorDigest: string;
 }>;
-type Challenge = LegacyChallenge | CapabilityChallenge;
+type DispatchChallenge = LegacyChallenge | CapabilityChallenge;
+type StatusChallenge = ChallengeFields & Readonly<{ format: 3 }>;
+type Challenge = DispatchChallenge | StatusChallenge;
 type Held = { binding: WorkloadBinding; challenge: Challenge; generation: number; until: number };
 export const workloadProofBytes = (challenge: Challenge) =>
-  (challenge.format === 1 ? LEGACY_DOMAIN : CAPABILITY_DOMAIN) + '\n' + canonical(challenge);
+  (challenge.format === 1 ? LEGACY_DOMAIN : challenge.format === 2 ? CAPABILITY_DOMAIN : STATUS_DOMAIN) + '\n' + canonical(challenge);
 
 export function workloadDescriptorDigest(b: Extract<WorkloadBinding, { format: 2 }>): string {
   return hash({ protocol: b.protocol, version: b.capabilityVersion, provider: b.upstream,
@@ -71,7 +76,9 @@ export class WorkloadProofs {
     return ++this.#ops <= 24;
   }
 
-  issue(id: string, argumentsDigest: string, generation: number, configured: (b: WorkloadBinding) => boolean): Challenge | undefined {
+  issue(id: string, argumentsDigest: string, generation: number, configured: (b: WorkloadBinding) => boolean): DispatchChallenge | undefined;
+  issue(id: string, argumentsDigest: string, generation: number, configured: (b: WorkloadBinding) => boolean, status: true): StatusChallenge | undefined;
+  issue(id: string, argumentsDigest: string, generation: number, configured: (b: WorkloadBinding) => boolean, status = false): Challenge | undefined {
     const now = performance.now();
     if (!this.#budget(now)) return undefined;
     let pendingForWorkload = 0;
@@ -83,13 +90,13 @@ export class WorkloadProofs {
     const binding = this.trust.workload(id);
     const audience = this.trust.workloadAudience;
     if (!audience || !binding || !configured(binding) || !this.trust.workloadKey(binding) || this.#pending.size >= MAX_CHALLENGES) return undefined;
-    if (binding.format === 2 && argumentsDigest !== binding.resource.exactArgumentsDigest) return undefined;
+    if (!status && binding.format === 2 && argumentsDigest !== binding.resource.exactArgumentsDigest) return undefined;
     const fields: ChallengeFields = { audience, domain: this.trust.workloadDomain,
       workload: binding.id, tenant: binding.tenant, subject: binding.subject, purpose: 'workload-identity',
       keyId: binding.keyId, keyVersion: binding.keyVersion, method: 'POST',
-      operation: binding.upstream + '.' + binding.operation, target: binding.target,
+      operation: binding.upstream + '.' + binding.operation, target: status ? '/api/v1/workload/api-upstreams/status' : binding.target,
       argumentsDigest, resourceDigest: hash(binding.resource), nonce: randomBytes(32).toString('base64url'), expiresAt: Date.now() + TTL_MS, algorithm };
-    const challenge: Challenge = binding.format === 2
+    const challenge: Challenge = status ? Object.freeze({ ...fields, format: 3 }) : binding.format === 2
       ? Object.freeze({ ...fields, format: 2, protocol: binding.protocol,
           capabilityVersion: binding.capabilityVersion, descriptorDigest: workloadDescriptorDigest(binding) })
       : Object.freeze({ ...fields, format: 1, service: binding.service, rpc: binding.method });
@@ -97,16 +104,20 @@ export class WorkloadProofs {
     return challenge;
   }
 
-  verify(input: z.infer<typeof workloadCall>, generation: number, configured: (b: WorkloadBinding) => boolean): Held | undefined {
+  verify(input: z.infer<typeof workloadCall>, generation: number, configured: (b: WorkloadBinding) => boolean): (Held & { challenge: DispatchChallenge }) | undefined;
+  verify(input: z.infer<typeof workloadCall>, generation: number, configured: (b: WorkloadBinding) => boolean, status: true): (Held & { challenge: StatusChallenge }) | undefined;
+  verify(input: z.infer<typeof workloadCall>, generation: number, configured: (b: WorkloadBinding) => boolean, status = false): Held | undefined {
     const now = performance.now();
     if (!this.#budget(now)) return undefined;
     const held = this.#pending.get(input.nonce);
-    if (!held || now >= held.until || held.generation !== generation || !configured(held.binding)) return undefined;
+    if (!held || status !== (held.challenge.format === 3) || now >= held.until || held.generation !== generation || !configured(held.binding)) return undefined;
     const key = this.trust.workloadKey(held.binding);
     const args = input.arguments;
     if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined;
     const digest = workloadArgumentsDigest(args);
-    if (held.binding.format === 2) {
+    if (status) {
+      if (!statusArguments.safeParse(args).success) return undefined;
+    } else if (held.binding.format === 2) {
       if (digest !== held.binding.resource.exactArgumentsDigest) return undefined;
     } else {
       const entries = Object.entries(args);

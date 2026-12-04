@@ -2,10 +2,11 @@ import { createServer } from 'node:http';
 
 // This isolated fixture supports one persisted, named GraphQL operation and no other documents.
 const document = 'query Stock($resource: InventoryResource!) { stock(resource: $resource) { sku available } }';
-let hold = false;
+let hold = false, disconnectNext = false;
 const waiting = new Set();
 process.on('message', message => {
   if (message === 'hold') hold = true;
+  if (message === 'disconnect-next') disconnectNext = true;
   if (message === 'release') {
     hold = false;
     for (const done of waiting) done();
@@ -29,6 +30,7 @@ const server = createServer(async (req, res) => {
     const stock = body.variables?.resource;
     if (stock?.catalog !== 'private' || stock?.item?.sku !== 'demo') throw new Error('unknown resource');
     process.send?.({ received: true });
+    if (disconnectNext) { disconnectNext = false; req.socket.destroy(); return; }
     if (hold) await new Promise(resolve => {
       const finish = () => { waiting.delete(finish); resolve(); };
       waiting.add(finish);

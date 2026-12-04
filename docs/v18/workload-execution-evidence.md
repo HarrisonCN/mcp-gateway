@@ -1,16 +1,37 @@
 # Local evidence for witnessed workload execution
 
-An operator can set `runtimeTrust.workloadEvidenceFile` to an absolute SQLite file under a canonical, process-owned private (0700) directory. This is opt-in and requires the witnessed IPv4 loopback workload ingress. On first startup the gateway creates the database with 0600 permissions. Use a separate file for each configured gateway instance. This slice uses Node's built-in SQLite on POSIX; it does not extend ordinary admin, MCP, Federation, or external-network execution.
+Set `runtimeTrust.workloadEvidenceFile` to an absolute SQLite path in a canonical, process-owned private (0700) directory. This is opt-in and requires the witnessed IPv4 loopback Connect or GraphQL workload route. On first startup the gateway creates the database with 0600 permissions. Use a separate file for each configured gateway instance. This does not extend ordinary admin, MCP, Federation, or external-network execution.
 
-After signature, authorization, generation, and exact dispatch binding checks, the gateway commits an intent with SQLite rollback journaling and `synchronous=EXTRA` before calling the Connect or GraphQL upstream. It rechecks admission after persistence so the write cannot turn expired authorization into a new request. An unavailable or full journal blocks a new dispatch. The gateway records the binding and tenant identifiers, operation, protocol, process instance and config generation, local times, and coarse outcome. It does not store arguments, request digests, response bodies, endpoint URLs, credentials, proof material or nonces. Protect the file as local operator data: identifiers still describe deployment and activity.
+## Execution results and protected lookup
 
-Outcome semantics:
+The gateway records intent and a dispatch boundary before touching the network. It rechecks admission after persistence so the write cannot turn expired authorization into a request. Dispatched calls have an opaque, durable execution ID. Read it from the `Sigilrail-Execution-Id` response header or the structured error. It is not a credential and not an idempotency key.
 
-- `returned-success`: the gateway observed a successful upstream application response. This is not a signed remote acknowledgment or an independently verified business result.
-- `failed-or-unknown`: the gateway did not observe a successful response; an operation might already have executed.
-- `not-dispatched`: authorization or cancellation intervened after the intent was committed.
-- No outcome: the process stalled, crashed, or could not commit the outcome. The upstream may have executed; do not retry based on this record.
+| Wire signal | What is known |
+| --- | --- |
+| `workload-intent-unavailable`, `state: not-dispatched` | Required persistence did not complete. Nothing was sent. |
+| `workload-upstream-failed`, `state: outcome-unknown` | The gateway attempted the operation but did not observe a response. Side effects may exist. |
+| `workload-upstream-failed`, `state: upstream-response-observed` | HTTP response headers were observed, but no successful application outcome was established. |
+| `workload-evidence-commit-failed` | An attempt already began, but the result could not be saved. Even if response headers were observed, do not replay automatically. |
+| Successful operation | The gateway observed success. No independent proof of a remote business effect is implied. |
 
-The journal is capped at 8,192 intents and does not prune, auto-retry, or offer automatic rotation. When full, it rejects further attempts until an operator deliberately archives and provisions a new file under a controlled restart procedure. Stop the instance before moving a file; keep prior files under the same access controls. An unavailable initial file causes startup to fail if SQLite cannot create it safely; a missing file in an authorized startup directory can initialize a new local history, not prove continuity. If a final outcome cannot be written, the caller receives 503 even if the operation may have run; clients must not treat this as safe to replay a mutation.
+The error payload uses `retryable: false`; an HTTP 502 or 503 does not grant retry authorization. If no terminal event is present, status reports an incomplete record and an unknown outcome.
 
-This is a local execution record only. Local timestamps are not trusted external time. Local administrators can alter, delete, or roll back files. There is no Audit V2 format integration, signature, witness, completeness claim, distributed ordering, or exactly-once guarantee in this slice.
+With the journal enabled, send `{workload, executionId}` to `POST /api/v1/workload/api-upstreams/status-challenge` and sign the returned challenge using `sigilrail-workload-execution-status:v1` and the existing hybrid proof format. Post the signed `{nonce, arguments: {executionId}, signature}` to `/api/v1/workload/api-upstreams/status`. The current witnessed key and the original tenant, trust domain, subject, workload binding and operation must match. A valid proof for a different owner receives the same 404 as a missing record. There is no unauthenticated enumeration, general admin listing or automatic replay. A distinct proof cannot be consumed by the dispatch endpoint.
+
+## Local chain and optional signed checkpoints
+
+The same SQLite database appends intent, a conservative dispatch boundary and terminal outcome as hash-linked records. A random persistent stream ID scopes those entries; a separate per-process ID distinguishes boots. An atomic transaction also updates the legacy outcome projection. The original schema is upgraded in place on startup and no existing rows are deleted or retroactively signed. Older local records remain legacy projection rows. Stop the process and back up the protected database before deployment. An old binary rejects the evolved schema; do not roll back by silently deleting the ledger.
+
+The journal is capped at 8,192 execution intents, 24,576 events and 32 MiB of SQLite pages, with a 100 ms busy budget. It does not prune, auto-retry, or offer automatic rotation. The opt-in is local and synchronous. An authorized operator that starts with a missing file can start a new stream; the new ID is not a continuity claim. Retain the old stream ID and backups separately. After commissioning, pin the accepted ID as `workloadEvidenceStream` in the protected replica settings. A pinned deployment refuses to start if the file disappears or the stream changes. A stream pin alone does not detect an old backup with the same ID. The ledger contains deployment identifiers, local timestamps and observed revision numbers, not raw arguments or response bodies, endpoint URLs, credentials, proofs or nonces.
+
+Optionally configure `auditSigner: {subject, keyId, keyVersion, keyFile}` in the protected Runtime Trust replica settings. The file must contain the protected Ed25519 + native ML-DSA-65 private key; configure a separate, instance-wide (`tenant: null`) `audit-signer` record through the real Authority and Witness. The Gateway checks purpose, current lease, key state and actual matching public key before signing and again before retaining the output. It reuses the existing V2 signature domain and checkpoint format. Checkpoints are produced after the first terminal event, then at least 128 entries apart. If a signer cannot produce a checkpoint, the durable evidence remains, but the tail is unsigned. This mode does not promise a signature on every request or block a successful response solely for missing optional signatures.
+
+Export a bounded local bundle from the existing protected file. Verify against an independently provisioned stream ID and, for signature verification, a separately pinned public trust snapshot and expected signer scope:
+
+```bash
+sigilrail pq audit export-workload /private/execution.sqlite > execution.json
+sigilrail pq audit verify-workload execution.json --stream "$EXPECTED_STREAM"
+sigilrail pq audit verify-workload execution.json --stream "$EXPECTED_STREAM" --trust trusted-public.json --trust-sha256 "$TRUST_SHA256" --domain ops --subject audit-reader
+```
+
+The first verification reports structure and coverage, not signature validity. The second verifies the signatures and signer scope in that same bundle. The existing offline V2 verifier and historical signature domain are unchanged. Without independently authenticated observation, these checks **do not** prove completeness, prevent rollback or detect a recomputed or truncated unsigned tail. A signed checkpoint proves a chain head, not whether an external action really had an effect. Independent Audit Witness, authenticated anti-rollback and distribution are not implemented here.
