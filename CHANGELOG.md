@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Trust Teal for healthy and verified states) in both themes.
 - The npm package, container image, config file names, environment variables, metrics, Kubernetes resources and
   protocol identifiers keep their `mcp-gateway` names.
+- `scripts/npm-dual-pack.mjs` (`npm run pack:dual`) builds `@winstonsayno/sigilrail` as the same package as
+  `@winstonsayno/mcp-gateway` with only the name changed, and CI checks on every pull request that the two stay
+  identical. Nothing is published under the new name yet. See [Renaming to Sigilrail](docs/migration/sigilrail.md).
 
 ### Security
 

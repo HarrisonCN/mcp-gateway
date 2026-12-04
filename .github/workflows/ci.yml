@@ -83,6 +83,18 @@ jobs:
           done
       - name: Package contents
         run: npm pack --dry-run
+      - name: Package under both names (Sigilrail rename, nothing is published)
+        # docs/migration/sigilrail.md: @winstonsayno/sigilrail is the same build as @winstonsayno/mcp-gateway with only
+        # package.json "name" changed. Packs both, fails on any other difference, then installs the new name in a
+        # scratch directory and runs both commands and the main entry points.
+        run: |
+          node scripts/npm-dual-pack.mjs --out "$RUNNER_TEMP/dual"
+          mkdir "$RUNNER_TEMP/dual-install" && cd "$RUNNER_TEMP/dual-install"
+          npm init -y >/dev/null
+          npm i --no-audit --no-fund --ignore-scripts "$RUNNER_TEMP"/dual/winstonsayno-sigilrail-*.tgz
+          test "$(./node_modules/.bin/sigilrail --version)" = "$(node -p 'require(process.env.GITHUB_WORKSPACE + "/package.json").version')"
+          ./node_modules/.bin/mcp-gateway --version
+          node --input-type=module -e "await import('@winstonsayno/sigilrail'); await import('@winstonsayno/sigilrail/gateway'); await import('@winstonsayno/sigilrail/testing')"
       - name: Kernel benchmark (startup time, memory, evaluated feature modules vs bench/baseline.json)
         # pipefail: the gross-regression / module-count guard must not be masked by tee. Baselines are per platform
         # (bench/baseline.json `platforms`); memory is only report-only on a platform with no recorded baseline.
