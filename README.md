@@ -85,12 +85,14 @@ Current npm release: **17.1.2**. [Stable GitHub release](https://github.com/Harr
 | Track | Install or evaluate | Intended use |
 |---|---|---|
 | 17.x | npm stable package; [verify image tags before deploying](docs/deployment.md#images-and-tags) | Existing MCP routing, access policy and operations |
-| 18.0 RC | [GitHub pre-release and checksums](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0-rc.2); exact GHCR tag below | Staging and compatibility tests only |
+| 18.0 RC | [GitHub pre-release and checksums](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0-rc.3); exact GHCR tag below | Staging and compatibility tests only |
 | Maintained lines | [Version and support policy](docs/versions.md) | Backports and migration options |
 
 ```bash
-docker pull ghcr.io/harrisoncn/mcp-gateway:18.0.0-rc.2
+docker pull ghcr.io/harrisoncn/mcp-gateway:18.0.0-rc.3
 ```
+
+The published pre-release above is separate from the development source below. Its GitHub and container availability does not imply an npm pre-release tag.
 
 Version 17 was **Released by owner decision; external security review and dedicated-hardware soak not yet performed**.
 See the [release gates](docs/release-gates.md) and [v17 migration guide](docs/migrating-to-v17.md).
@@ -105,7 +107,7 @@ only if the runtime can support it and the connection actually negotiated it. Si
 |---|---|
 | **Testable in 18.0 RC** | Authenticated TLS 1.3 and hybrid key agreement for configured MCP upstreams; strict mode refuses unverified or non-hybrid negotiation. Live evidence expires when the observed socket closes or identity rotates. |
 | **Experimental foundations** | Hybrid Ed25519 + ML-DSA signatures; scoped policy resolution; versioned in-memory public pins; offline v2 checkpoint verification with independent pins and optional external anchors. No universal runtime enforcement, distributed key rotation or audit-completeness claim. |
-| **Next** | Connect policy snapshots to more runtime decisions, persist trust history, and make rotation and revocation consistent across replicas. Then extend reliable evidence one hop at a time to ingress, Redis, Federation, A2A and external services. |
+| **Next** | Qualify continuous audit anchoring and make key rotation and revocation consistent across replicas. Then extend reliable evidence one hop at a time to ingress, Redis, Federation, A2A and external services. |
 
 Hybrid TLS key agreement is not the same as post-quantum certificate authentication. The upstream policy does
 not verify client-to-gateway TLS through an external terminator. There has been **no independent third-party audit**;
@@ -117,7 +119,16 @@ Phase VIII.1 adds opt-in runtime checks for directly authenticated REST and MCP 
 
 R1.1 extracts a shared final dispatch boundary and adds a runnable non-MCP example. [Architecture and limits](docs/architecture/runtime-execution-r1.md)
 
-The experimental loopback workload runtime uses two signatures and live witnessed key status for Connect JSON and selected GraphQL operations. [Scope and provisioning](docs/architecture/unified-runtime-r1-3.md)
+### R1.4.3 development milestone
+
+This is an experimental, opt-in runtime for configured loopback Connect JSON and selected GraphQL operations. It verifies hybrid Ed25519 + native ML-DSA-65 proofs and fresh, witnessed workload key status before dispatch.
+
+- [Scoped enrollment and rotation](docs/v18/workload-registration-phase13.md): the Authority issues a short-lived challenge bound to the exact registration request. Tested rotation uses a controlled restart; witnessed revocation blocks the old key.
+- [Execution correlation and recovery](docs/v18/workload-execution-evidence.md): signed operation IDs let the owner retrieve known status after losing a response without dispatching again. Status separates dispatch, transport, application, durability, and recorded checkpoint coverage.
+- [Witnessed trust continuity](docs/v18/security-runtime-enforcement-phase8.md): replicas can catch up across bounded history gaps. Authorization stays suspended until the current head and a fresh Witness lease are verified.
+- [Independent execution witness](docs/v18/execution-witness.md): an independently provisioned witness can sign a checkpoint. The opt-in startup guard can refuse a database that is missing or conflicts with the trusted witnessed prefix.
+
+These paths have local integration coverage. They do not establish remote business outcomes, complete logs, cross-replica exactly-once execution, or hot rotation. The published release and independent audit gates above are unchanged.
 
 [Phase II design and limits](docs/v18/security-trust-phase2.md) · [PQ TLS configuration](docs/guides/pq-tls.md) ·
 [PQ identity](docs/guides/pq-identity.md) · [Threat model](docs/security/threat-model.md)

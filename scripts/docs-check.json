@@ -13,7 +13,7 @@
   ],
   "prerelease": {
     "tag": "pq-rc",
-    "version": "18.0.0-rc.3",
+    "version": "18.0.0-rc.4",
     "stable": "17.1.2"
   },
   "historical": [
@@ -33,6 +33,10 @@
     "docs/guides/plugins-v5.md"
   ],
   "otherPrereleases": [
+    {
+      "tag": "pq-rc",
+      "version": "18.0.0-rc.3"
+    },
     {
       "tag": "pq-rc",
       "version": "18.0.0-rc.2"

@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { join } from 'node:path';
-import { readFileSync, renameSync } from 'node:fs';
+import { copyFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config/loader.js';
 import { Gateway } from '../src/gateway/index.js';
@@ -13,8 +13,9 @@ import { signCheckpointV2, verifyCheckpointsV2 } from '../src/security/audit-che
 import { WorkloadExecutionJournal } from '../src/security/workload-execution-journal.js';
 import { hybridKeygen, hybridSign } from '../src/security/pq.js';
 import { workloadArgumentsDigest, workloadProofBytes } from '../src/security/workload-proof.js';
+import { normalizeTrustSnapshot } from '../src/security/trust-store.js';
 import { hash, verifyPublication } from '../src/security/witness-v2.js';
-import { cli, deployment, port, seal, stop } from './helpers/witness-deployment.js';
+import { cli, deployment, localCert, port, seal, sha, stop } from './helpers/witness-deployment.js';
 
 let deployed: Awaited<ReturnType<typeof deployment>> | undefined;
 const children: ChildProcess[] = [];
@@ -176,6 +177,8 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
       signature: hybridSign(signer, workloadProofBytes(resourceProof), 'native') })).status).toBe(403);
     expect(calls).toBe(0);
     expect(evidence()).toEqual([]);
+    const olderEvidenceFile = join(dir, 'older-evidence.sqlite');
+    copyFileSync(evidenceFile, olderEvidenceFile);
     const parallel = await Promise.all([submit(proof), submit(proof)]);
     expect(parallel.map(r => r.status).sort()).toEqual([200, 403]);
     expect(await parallel.find(r => r.ok)!.json()).toEqual({ success: true, result: { sku: 'demo', inStock: true } });
@@ -338,8 +341,46 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     expect(graphqlCalls).toBe(9);
     const journal = new WorkloadExecutionJournal(evidenceFile, true);
     const bundle = journal.exportLocal();
-    expect(bundle.verification).toMatchObject({ checkpointedThrough: 3, signature: 'not-verified', completeness: 'unknown' });
     expect(bundle.checkpoints).toHaveLength(1);
+    const checkpointSequence = bundle.checkpoints[0]!.payload.sequence;
+    expect(bundle.entries[checkpointSequence - 1]).toMatchObject({ hash: bundle.checkpoints[0]!.payload.head,
+      payload: { type: 'outcome' } });
+    expect(bundle.verification).toMatchObject({ checkpointedThrough: checkpointSequence, signature: 'not-verified', completeness: 'unknown' });
+    // The operator anchors an actual Gateway checkpoint over pinned TLS, not merely a synthetic digest.
+    const witnessDir = f.directory('execution-witness'), witnessTls = localCert(witnessDir), witnessPort = await port();
+    const witnessKey = hybridKeygen('ml-dsa-65', 'native');
+    const auditSnapshot = normalizeTrustSnapshot({ ...signedTrust.candidate.snapshot,
+      keys: signedTrust.candidate.snapshot.keys.filter(k => k.purpose === 'audit-signer') });
+    const witnessRoots = { witnessId: 'independent-execution-audit', signerTrustDigest: hash(auditSnapshot), publicKey: witnessKey.publicKey,
+      scope: { stream: bundle.stream, instance: bundle.stream, tenant: null, domain: f.roots.domain, subject: auditScope.subject } };
+    const [signingKeyFile, auditSnapshotFile, witnessConfig, submitTokenFile, readTokenFile, writer, reader, cpFile, retainedFloor] =
+      ['witness-key', 'signer-snapshot', 'witness-config', 'writer-token', 'reader-token', 'writer', 'reader', 'checkpoint', 'floor']
+        .map(n => join(witnessDir, n));
+    const submitToken = randomBytes(32).toString('base64url'), readToken = randomBytes(32).toString('base64url');
+    writeFileSync(submitTokenFile!, submitToken, { mode: 0o600 });
+    writeFileSync(readTokenFile!, readToken, { mode: 0o600 });
+    seal(signingKeyFile!, witnessKey.privateKey);
+    seal(auditSnapshotFile!, auditSnapshot);
+    seal(witnessConfig!, { port: witnessPort, tls: witnessTls, db: join(witnessDir, 'witness.sqlite'),
+      signingKeyFile, auditSnapshotFile, witnessId: witnessRoots.witnessId, scope: witnessRoots.scope,
+      signerTrustDigest: witnessRoots.signerTrustDigest, witnessKeyDigest: hash(witnessKey.publicKey),
+      submitTokenSha256: sha(submitToken), readTokenSha256: sha(readToken) });
+    seal(writer!, { ...witnessRoots, endpoint: { port: witnessPort, caFile: witnessTls.certFile, tokenFile: submitTokenFile } });
+    seal(reader!, { ...witnessRoots, endpoint: { port: witnessPort, caFile: witnessTls.certFile, tokenFile: readTokenFile } });
+    seal(cpFile!, bundle.checkpoints[0]);
+    expect(cli('pq', 'execution-witness', 'init', witnessConfig!, '--json')).toMatchObject({ ok: true });
+    const independent = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-witness', 'start', witnessConfig!, '--json']);
+    children.push(independent);
+    const witnessOutput = createInterface({ input: independent.stdout! });
+    const started = await new Promise<unknown>((resolve, reject) => {
+      witnessOutput.once('line', line => resolve(JSON.parse(line)));
+      independent.once('error', reject);
+      independent.once('exit', code => reject(new Error('Execution witness exited: ' + code)));
+    });
+    expect(started).toMatchObject({ ok: true });
+    const anchoring = cli('pq', 'execution-witness', 'submit', writer!, cpFile!, '--json');
+    expect(anchoring.receipt.payload).toMatchObject({ witnessId: witnessRoots.witnessId, sequence: checkpointSequence });
+    seal(retainedFloor!, anchoring.receipt);
     const lookup = cli('pq', 'audit', 'export-workload', evidenceFile);
     const exportedPath = join(dir, 'bundle.json'), snapshotPath = join(dir, 'public-trust.json');
     seal(exportedPath, lookup);
@@ -348,6 +389,30 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     expect(cli('pq', 'audit', 'verify-workload', exportedPath, '--stream', bundle.stream,
       '--trust', snapshotPath, '--trust-sha256', pin, '--domain', f.roots.domain, '--subject', auditScope.subject))
       .toMatchObject({ ok: true, signature: 'verified', completeness: 'unknown' });
+    expect(cli('pq', 'audit', 'verify-workload', exportedPath, '--stream', bundle.stream,
+      '--trust', snapshotPath, '--trust-sha256', pin, '--domain', f.roots.domain, '--subject', auditScope.subject,
+      '--execution-witness', reader!, '--execution-witness-floor', retainedFloor!))
+      .toMatchObject({ ok: true, witness: 'verified', anchoredThrough: checkpointSequence, completeness: 'unknown' });
+    // The backup retains the original stream identity but predates the independently recorded head.
+    const oldExport = join(dir, 'old-evidence.json');
+    seal(oldExport, cli('pq', 'audit', 'export-workload', olderEvidenceFile));
+    expect(() => cli('pq', 'audit', 'verify-workload', oldExport, '--stream', bundle.stream,
+      '--execution-witness', reader!, '--execution-witness-floor', retainedFloor!)).toThrow();
+    const commissioning = await loadConfig(config);
+    const protectedSettings = JSON.parse(readFileSync(file, 'utf8'));
+    const continuityFile = join(dir, 'continuity.json');
+    seal(continuityFile, { ...protectedSettings, workloadEvidenceStream: bundle.stream,
+      floorDb: join(dir, 'continuity-floor.sqlite'),
+      workloadAuditContinuity: { readerFile: reader, retainedReceiptFile: retainedFloor } });
+    cli('pq', 'trust', 'init-runtime', continuityFile, '--json');
+    const protectedGateway = (workloadEvidenceFile: string) => new Gateway({ ...commissioning, port: 0,
+      runtimeTrust: { settingsFile: continuityFile, workloadEvidenceFile } });
+    const rollback = protectedGateway(olderEvidenceFile);
+    await expect(rollback.start()).rejects.toThrow('audit continuity check failed');
+    expect(rollback.address()).toBeFalsy();
+    const proven = protectedGateway(evidenceFile);
+    try { await proven.start(); expect(proven.address()?.port).toBeGreaterThan(0); }
+    finally { await proven.stop(); }
     const wrongPurpose = signCheckpointV2({ ...bundle.checkpoints[0]!.payload, keyId: target.keyId,
       keyVersion: target.keyVersion, subject: target.subject }, f.regKey.privateKey, 'native');
     expect(verifyCheckpointsV2([wrongPurpose], new TrustStore(signedTrust.candidate.snapshot, 1),
@@ -355,7 +420,7 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
       { backend: 'native' })).toMatchObject({ ok: false, problem: 'UnknownSigner' });
     expect(verifyCheckpointsV2(bundle.checkpoints, new TrustStore(signedTrust.candidate.snapshot, 1),
       { stream: bundle.stream, instance: bundle.stream, domain: f.roots.domain, subject: auditScope.subject, tenant: null },
-      { backend: 'native' })).toMatchObject({ ok: true, verifiedThrough: 3, anchoredThrough: 0 });
+      { backend: 'native' })).toMatchObject({ ok: true, verifiedThrough: checkpointSequence, anchoredThrough: 0 });
     expect(verifyCheckpointsV2(bundle.checkpoints, new TrustStore(terminal.candidate.snapshot, 1),
       { stream: bundle.stream, instance: bundle.stream, domain: f.roots.domain, subject: auditScope.subject, tenant: null },
       { backend: 'native' })).toMatchObject({ ok: false, problem: 'UnknownSigner' });

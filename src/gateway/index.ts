@@ -309,6 +309,20 @@ export class Gateway {
     if (evidenceFile && !runtimeTrust?.workloadAudience) throw new Error('Workload evidence requires witnessed workload ingress');
     const workloadEvidence = evidenceFile
       ? new (await import('../security/workload-execution-journal.js')).WorkloadExecutionJournal(evidenceFile, false, runtimeTrust?.workloadEvidenceStream) : undefined;
+    const continuity = runtimeTrust?.workloadAuditContinuity();
+    if (continuity) {
+      // Commission only after independently anchoring a real checkpoint. Bind to the actual verified local prefix
+      // before resources are opened or any protected route is exposed.
+      if (!workloadEvidence) throw new Error('Audit continuity requires local execution evidence');
+      try {
+        const { checkExecutionWitnessCoverage } = await import('../security/execution-witness-service.js');
+        const { protectedText } = await import('../security/trust-service-io.js');
+        const floor = continuity.retainedReceiptFile ? JSON.parse(protectedText(continuity.retainedReceiptFile, 8192, false)) : undefined;
+        await checkExecutionWitnessCoverage(continuity.readerFile, workloadEvidence.exportLocal().checkpoints, floor);
+      } catch {
+        throw new Error('Independent audit continuity check failed before Gateway startup');
+      }
+    }
     this.started = true;
     logger.setLevel(this.config.logLevel ?? 'info');
     this.stateStore = this.options.stateStore ?? createStateStore(this.config.state, this.config.configDir ?? process.cwd());

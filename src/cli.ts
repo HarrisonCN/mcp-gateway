@@ -1037,6 +1037,38 @@ pqWitness.command('verify <publication>').description('Verify V2 signatures, roo
     } catch { console.error(JSON.stringify({ ok: false, problem: 'WitnessRejected' })); process.exitCode = 1; }
   });
 
+const executionWitnessCmd = pqCmd.command('execution-witness').description('Operate a separate execution checkpoint witness');
+for (const [command, subcommand] of [
+  ['init', trustCommand(executionWitnessCmd.command('init <config>'))],
+  ['start', trustCommand(executionWitnessCmd.command('start <config>'))],
+  ['status', trustCommand(executionWitnessCmd.command('status <reader-config>'))],
+] as const) {
+  subcommand.action(async (file: string) => {
+    try {
+      const w = await import('./security/execution-witness-service.js');
+      if (command === 'init') { w.initExecutionWitnessService(file); console.log(JSON.stringify({ ok: true })); }
+      else if (command === 'status') {
+        const { payload } = await w.fetchExecutionWitnessHead(file);
+        console.log(JSON.stringify({ ok: true, witnessId: payload.witnessId, sequence: payload.sequence,
+          checkpointDigest: payload.checkpointDigest, completeness: 'unknown' }));
+      } else {
+        const addr = (await w.startExecutionWitnessService(file)).address();
+        if (!addr || typeof addr === 'string') throw new Error('Invalid execution witness listener');
+        console.log(JSON.stringify({ ok: true, host: addr.address, port: addr.port }));
+      }
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionWitnessUnavailable' })); process.exitCode = 1; }
+  });
+}
+
+trustCommand(executionWitnessCmd.command('submit <writer-config> <checkpoint>'))
+  .description('Submit a V2 checkpoint to the pinned independent witness and return the validated public receipt')
+  .action(async (file: string, checkpoint: string) => {
+    try {
+      const { submitExecutionWitnessCheckpoint } = await import('./security/execution-witness-service.js');
+      console.log(JSON.stringify({ ok: true, receipt: await submitExecutionWitnessCheckpoint(file, checkpoint) }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionWitnessRejected' })); process.exitCode = 1; }
+  });
+
 const auditCmd = pqCmd.command('audit').description('Offline post-quantum audit operations');
 auditCmd.command('verify <checkpoints>')
   .description('Verify v2 checkpoints against independently pinned public trust and optional anchors')
@@ -1115,6 +1147,8 @@ auditCmd.command('verify-workload <export-file>')
   .option('--trust-sha256 <hex>', 'Expected trust snapshot hash from an independent channel')
   .option('--domain <id>', 'Expected audit trust domain')
   .option('--subject <id>', 'Expected audit signer')
+  .option('--execution-witness <reader-config>', 'Require the authenticated independent witness head to match this ledger')
+  .option('--execution-witness-floor <receipt>', 'Optional independently retained signed witness receipt JSON')
   .action(async (file: string, opts) => {
     try {
       const { readBoundedJson } = await import('./security/trusted-input.js');
@@ -1124,9 +1158,27 @@ auditCmd.command('verify-workload <export-file>')
         throw new Error('Invalid workload evidence bundle');
       }
       const coverage = verifyExecutionEntries(bundle.entries, opts.stream, bundle.checkpoints);
+      if (opts.executionWitnessFloor && !opts.executionWitness) throw new Error('Witness floor requires witness reader settings');
+      let witnessCoverage: Record<string, unknown> = {};
+      let independentlyWitnessed: { sequence: number; digest: string; observedAt: number }[] | undefined;
+      if (opts.executionWitness) {
+        try {
+          const { checkExecutionWitnessCoverage } = await import('./security/execution-witness-service.js');
+          const floor = opts.executionWitnessFloor ? readBoundedJson(opts.executionWitnessFloor, 8192) : undefined;
+          const receipt = await checkExecutionWitnessCoverage(opts.executionWitness, bundle.checkpoints, floor);
+          independentlyWitnessed = [{ sequence: receipt.payload.sequence, digest: receipt.payload.checkpointDigest,
+            observedAt: receipt.payload.observedAt }];
+          witnessCoverage = { witness: 'verified', anchoredThrough: receipt.payload.sequence,
+            unanchoredTail: coverage.verifiedThrough - receipt.payload.sequence, receipt };
+        } catch {
+          console.log(JSON.stringify({ ok: false, ...coverage, witness: 'unavailable-or-mismatched' }));
+          process.exitCode = 1;
+          return;
+        }
+      }
       const verifyOptions = [opts.trust, opts.trustSha256, opts.domain, opts.subject];
       if (!verifyOptions.some(v => v !== undefined)) {
-        console.log(JSON.stringify({ ok: true, ...coverage }));
+        console.log(JSON.stringify({ ok: true, ...coverage, ...witnessCoverage }));
         return;
       }
       if (!verifyOptions.every(v => typeof v === 'string' && v.length > 0) || !/^[a-f0-9]{64}$/.test(opts.trustSha256)) {
@@ -1136,8 +1188,8 @@ auditCmd.command('verify-workload <export-file>')
       const { verifyCheckpointsV2 } = await import('./security/audit-checkpoints.js');
       const trust = new TrustStore(readBoundedJson(opts.trust, 10 * 1024 * 1024, opts.trustSha256), 1);
       const signatures = verifyCheckpointsV2(bundle.checkpoints, trust, { stream: opts.stream, instance: opts.stream,
-        domain: opts.domain, subject: opts.subject, tenant: null }, { backend: 'native' });
-      console.log(JSON.stringify({ ...coverage, ok: signatures.ok, signature: signatures.ok ? 'verified' : 'rejected', signatures }));
+        domain: opts.domain, subject: opts.subject, tenant: null }, { backend: 'native', independentlyWitnessed });
+      console.log(JSON.stringify({ ...coverage, ...witnessCoverage, ok: signatures.ok, signature: signatures.ok ? 'verified' : 'rejected', signatures }));
       if (!signatures.ok) process.exitCode = 1;
     } catch {
       console.log(JSON.stringify({ ok: false, error: 'cannot-verify-workload-evidence', completeness: 'unknown' }));
