@@ -1,23 +1,28 @@
 /** Offline detached, byte-pinned Admission V2 segments. This module cannot authorize execution. */
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { readDetachedArchive } from './execution-admission-archive.js';
 import {
   ADMISSION_SEGMENT_CAPACITY, MAX_ADMISSION_V2_SEGMENTS, readExecutionAdmissionV2Segment, verifyDetachedAdmissionV2Segment,
-  type DetachedAdmissionV2Head, type DetachedAdmissionV2Verification, type ExecutionAdmissionV2Store,
+  type DetachedAdmissionV2Head, type DetachedAdmissionV2Segment, type DetachedAdmissionV2Verification, type ExecutionAdmissionV2Store,
 } from './execution-admission-v2.js';
 import { executionAdmissionLookup, executionAdmissionOwner, MAX_DB_BYTES, type ExecutionAdmissionReceipt } from './execution-admission.js';
 import { canonical } from './pq-documents.js';
 import { digestHex } from './witness-v2.js';
 
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
-const pinsSchema = z.array(z.object({ file: z.string().min(1).max(4096), digest: digestHex }).strict())
-  .min(1).max(MAX_ADMISSION_V2_SEGMENTS);
-export type DetachedAdmissionV2Pin = z.infer<typeof pinsSchema>[number];
+const pinSchema = z.object({ file: z.string().min(1).max(4096), digest: digestHex }).strict();
+export type DetachedAdmissionV2Pin = z.infer<typeof pinSchema>;
 export type DetachedAdmissionV2Membership = { status: 'VerifiedHistorical'; receipt: ExecutionAdmissionReceipt } |
   { status: 'NotInPinnedSegments' | 'OwnerMismatch' };
+
+/** Offline cutover pins are custody inputs; never resolve archive entries against cwd. */
+export function parseExecutionAdmissionV2CutoverPins(input: unknown): DetachedAdmissionV2Pin[] {
+  return z.array(pinSchema.refine(pin => isAbsolute(pin.file), 'Archive path must be absolute'))
+    .min(1).max(MAX_ADMISSION_V2_SEGMENTS).parse(input);
+}
 
 function publishSegment(output: string, bytes: Buffer) {
   const path = resolve(output), parent = dirname(path);
@@ -60,8 +65,9 @@ export function exportDetachedAdmissionV2Segment(cfg: ExecutionAdmissionV2Store,
 
 /** Replay from the independently pinned V1 terminal using only detached, ordered, byte-pinned files. */
 export function openDetachedAdmissionV2History(input: DetachedAdmissionV2Verification, pins: readonly DetachedAdmissionV2Pin[]) {
-  const cfg = structuredClone(input), files = pinsSchema.parse(pins);
+  const cfg = structuredClone(input), files = z.array(pinSchema).min(1).max(MAX_ADMISSION_V2_SEGMENTS).parse(pins);
   const records = new Map<string, ExecutionAdmissionReceipt>();
+  const manifests: DetachedAdmissionV2Segment['manifest'][] = [];
   let prior: DetachedAdmissionV2Head | undefined;
   for (const { file, digest } of files) {
     const bytes = readDetachedArchive(file);
@@ -71,6 +77,7 @@ export function openDetachedAdmissionV2History(input: DetachedAdmissionV2Verific
     if (canonical(parsed) + '\n' !== text) throw new Error('Detached admission segment is not canonical');
     const segment = verifyDetachedAdmissionV2Segment(cfg, parsed, prior);
     prior = segment.head;
+    manifests.push((parsed as DetachedAdmissionV2Segment).manifest);
     for (const receipt of segment.receipts) {
       const op = receipt.payload.operationKey;
       if (records.has(op)) throw new Error('Duplicate operation across detached segments');
@@ -81,6 +88,7 @@ export function openDetachedAdmissionV2History(input: DetachedAdmissionV2Verific
     last: cfg.migrationFloor.sequence + prior!.segment * ADMISSION_SEGMENT_CAPACITY,
     manifestDigest: prior!.manifestDigest, receiptDigest: prior!.receiptDigest, completeness: 'pinned-segments-only' as const });
   return Object.freeze({ range,
+    replayRows() { return structuredClone({ receipts: [...records.values()], manifests }); },
     lookup(request: unknown): DetachedAdmissionV2Membership {
       const lookup = executionAdmissionLookup.parse(request);
       const old = records.get(lookup.operationKey);

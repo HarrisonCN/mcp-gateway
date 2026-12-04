@@ -41,3 +41,47 @@ command neither activates a successor nor removes the source segment.
 ```bash
 sigilrail pq execution-admission export-v2-segment /recovery/v2.sqlite /recovery/reader.json /recovery/scopes.json /recovery/v1-terminal.json 1 /custody/segment-1.json --retained-receipt /custody/current.json --json
 ```
+
+## Bounded offline cutover (POSIX)
+
+For controlled maintenance, the library entry point
+`activateExecutionAdmissionV2Archive(sourceConfig, successorPath)` accepts a complete V2
+source, the independently retained **exact current terminal** and migration pins, and a
+nonempty contiguous array of independently retained `archivePins`. Stop all witness
+writers before calling it. The same operation is available offline through the explicit
+`--confirm-freeze` CLI option. The reader profile supplies public roots and the migration
+digest; a private signing key is not needed. Create the private `pins.json` in independent
+custody as an ordered array of objects with absolute `file` paths and corresponding
+`digest` values (the exact SHA-256 digests returned by export).
+
+```bash
+sigilrail pq execution-admission activate-v2-archive /recovery/v2.sqlite /recovery/reader.json /recovery/scopes.json /recovery/v1-terminal.json /custody/current.json /custody/pins.json /recovery/successor.sqlite --confirm-freeze --json
+```
+
+Without confirmation the command does not touch either database. With confirmation,
+a failed command requires checking whether the source has already frozen before any
+attempt to restart a writer. The operation acquires the original SQLite exclusive lock,
+validates that the detached prefix matches the signed local history, and builds a new
+database in a private staging directory. The staged successor contains the V1 history
+and only the V2 hot tail, not detached records or seals. Its verified replay must match
+every original receipt digest and seal before the original is frozen. It then
+transactionally freezes the source before publishing the successor create-only. There is
+no overwrite or unfreeze operation. A failure at or after freeze may leave no usable
+successor; do not retry using an older copy or remove the freeze. Recover under a
+separate reviewed procedure and independently verified latest receipt.
+
+Configure the service with only the published successor, retain the terminal pin, and
+provide the same ordered archive content pins. On each restart it authenticates the
+detached bytes and joins the exact records into the historical index together with the
+V1 rows and hot tail. Missing archives, mismatched pins, or discontinuous history block
+startup. Archive files are startup inputs, not read on every individual operation;
+deletion after verification is detected on the next recovery/startup. A historical
+lookup or claim returns the original receipt and cannot activate it again.
+
+The exclusivity guarantee covers the supported writer and offline cutover on the
+original protected POSIX file (and create-only successor); it does not cover writable
+backup clones, arbitrary SQLite edits, multiple independent signers with the same key,
+unsupported tooling, or inconsistent storage. Forbid reintroducing a writable
+pre-freeze source in deployment and keep the artifacts under independent custody.
+The capacity limit is unchanged. This is a manual maintenance operation, not an unattended
+migration, consensus mechanism, or qualification of all crash points.

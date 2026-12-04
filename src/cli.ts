@@ -1113,6 +1113,35 @@ trustCommand(executionAdmissionCmd.command('export-v2-segment <database> <reader
     } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionAdmissionSegmentExportRefused' })); process.exitCode = 1; }
   });
 
+trustCommand(executionAdmissionCmd.command('activate-v2-archive <database> <reader-profile> <scopes-file> <migration-receipt> <terminal-receipt> <pins-file> <successor>'))
+  .description('Permanently freeze a stopped V2 source and publish a create-only successor from independently pinned archives')
+  .option('--confirm-freeze', 'Explicitly authorize permanent source freeze')
+  .action(async (db: string, reader: string, scopesFile: string, migration: string, terminal: string, pinsFile: string, successor: string,
+    options: { confirmFreeze?: boolean }) => {
+    if (options.confirmFreeze !== true) {
+      console.error(JSON.stringify({ ok: false, problem: 'ExecutionAdmissionFreezeConfirmationRequired' }));
+      process.exitCode = 1;
+      return;
+    }
+    try {
+      const { readExecutionAdmissionInspectionInputs, readRetainedExecutionAdmissionFloor } =
+        await import('./security/execution-admission-service.js');
+      const { protectedText } = await import('./security/trust-service-io.js');
+      const { parseExecutionAdmissionV2CutoverPins } = await import('./security/execution-admission-v2-archive.js');
+      const { activateExecutionAdmissionV2Archive } = await import('./security/execution-admission-v2.js');
+      const { roots, scopes, migrationDigest } = readExecutionAdmissionInspectionInputs(reader, scopesFile);
+      const archivePins = parseExecutionAdmissionV2CutoverPins(JSON.parse(protectedText(pinsFile, 24 * 1024, true)));
+      const migrationFloor = readRetainedExecutionAdmissionFloor(migration, roots);
+      const retainedFloor = readRetainedExecutionAdmissionFloor(terminal, roots, 2);
+      const result = activateExecutionAdmissionV2Archive({ db, roots, scopes, migrationFloor, retainedFloor,
+        expectedMigrationDigest: migrationDigest, archivePins }, successor);
+      console.log(JSON.stringify({ ok: true, sourceFrozen: true, ...result }));
+    } catch {
+      console.error(JSON.stringify({ ok: false, problem: 'ExecutionAdmissionArchiveActivationRefused', verifySourceBeforeRestart: true }));
+      process.exitCode = 1;
+    }
+  });
+
 trustCommand(executionAdmissionCmd.command('retain-v2-floor <database> <reader-profile> <scopes-file> <migration-receipt> <current-receipt> <candidate-receipt> <new-pin>'))
   .action(async (db: string, reader: string, scopes: string, migration: string, current: string, candidate: string, output: string) => {
     try {

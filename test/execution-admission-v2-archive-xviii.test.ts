@@ -1,10 +1,11 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { exportDetachedAdmissionV2Segment, openDetachedAdmissionV2History } from '../src/security/execution-admission-v2-archive.js';
-import { ADMISSION_SEGMENT_CAPACITY, migrateExecutionAdmissionV2, openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
+import { loadSqlite } from '../src/monitor/audit.js';
+import { activateExecutionAdmissionV2Archive, ADMISSION_SEGMENT_CAPACITY, migrateExecutionAdmissionV2, openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
 import { executionAdmissionOwner, executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission } from '../src/security/execution-admission.js';
 import { claimExecutionAdmission, lookupExecutionAdmission, startExecutionAdmissionService } from '../src/security/execution-admission-service.js';
 import { hybridKeygen } from '../src/security/pq.js';
@@ -109,5 +110,48 @@ it.skipIf(process.platform === 'win32')('qualifies physically detached signed V2
       server = await startExecutionAdmissionService(serviceFile);
       expect(await lookupExecutionAdmission(readerFile, executionAdmissionOwner(middleClause))).toEqual(middleReceipt);
       expect(await lookupExecutionAdmission(readerFile, executionAdmissionOwner(newTail))).toMatchObject({ payload: { sequence: 1026 } });
+      const tailReceipt = (await lookupExecutionAdmission(readerFile, executionAdmissionOwner(newTail)))!;
+      const retainedFloor = { sequence: tailReceipt.payload.sequence, digest: executionAdmissionReceiptDigest(tailReceipt) };
+      const successor = join(dir, 'successor.db'), retainedReceiptFile = join(custody, 'terminal.json');
+      seal(retainedReceiptFile, tailReceipt);
+      const cutover = { ...config, archivePins: pins, retainedFloor };
+      expect(() => activateExecutionAdmissionV2Archive(cutover, successor)).toThrow(/locked/i);
+      await stop();
+      expect(() => activateExecutionAdmissionV2Archive({ ...cutover, retainedFloor: {
+        sequence: middleReceipt.payload.sequence, digest: executionAdmissionReceiptDigest(middleReceipt),
+      } }, successor)).toThrow('exact sealed prefix');
+      const pinsFile = join(custody, 'pins.json');
+      seal(pinsFile, pins);
+      const command = ['pq', 'execution-admission', 'activate-v2-archive', db, readerFile, scopesFile,
+        migrationReceiptFile, retainedReceiptFile, pinsFile, successor];
+      const preConfirmation = readFileSync(db);
+      expect(() => cli(...command, '--json')).toThrow('ExecutionAdmissionFreezeConfirmationRequired');
+      expect(existsSync(successor)).toBe(false);
+      expect(readFileSync(db)).toEqual(preConfirmation);
+      expect(cli(...command, '--confirm-freeze', '--json')).toEqual({
+        ok: true, sourceFrozen: true, ...retainedFloor, detachedThrough: 1025,
+      });
+      expect(() => openExecutionAdmissionV2(config, key.privateKey)).toThrow('permanently frozen');
+      expect(() => activateExecutionAdmissionV2Archive(cutover, join(dir, 'another.db'))).toThrow('unfrozen');
+      const sqlite = new (loadSqlite()!.DatabaseSync)(successor, { readOnly: true });
+      try {
+        expect(sqlite.prepare('SELECT seq FROM admission_records ORDER BY seq').all()).toEqual([{ seq: 1 }, { seq: 1026 }]);
+        expect(sqlite.prepare('SELECT segment FROM admission_seals').all()).toEqual([]);
+      } finally { sqlite.close(); }
+      expect(() => openExecutionAdmissionV2({ ...config, db: successor, retainedFloor }, key.privateKey)).toThrow('content pins');
+      seal(serviceFile, { ...base, db: successor, v2, retainedReceiptFile });
+      renameSync(p1, p1 + '.offline');
+      await expect(startExecutionAdmissionService(serviceFile)).rejects.toThrow();
+      renameSync(p1 + '.offline', p1);
+      server = await startExecutionAdmissionService(serviceFile);
+      expect(await lookupExecutionAdmission(readerFile, executionAdmissionOwner(firstClause))).toEqual(firstReceipt);
+      expect(await claimExecutionAdmission(writerFile, { ...middleClause, executionId: randomUUID() })).toEqual({
+        receipt: middleReceipt, disposition: 'historical',
+      });
+      const successorTail = claim(ADMISSION_SEGMENT_CAPACITY * 2 + 2);
+      expect(await claimExecutionAdmission(writerFile, successorTail)).toMatchObject({ disposition: 'new', receipt: { payload: { sequence: 1027 } } });
+      await stop();
+      server = await startExecutionAdmissionService(serviceFile);
+      expect(await lookupExecutionAdmission(readerFile, executionAdmissionOwner(successorTail))).toMatchObject({ payload: { sequence: 1027 } });
     } finally { writer?.close(); await stop(); rmSync(dir, { recursive: true, force: true }); }
-  }, 60_000);
+  }, 120_000); // Native signatures and durable SQLite under full-suite CI contention.

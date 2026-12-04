@@ -12,6 +12,7 @@ import {
   type ExecutionAdmissionClaim, type ExecutionAdmissionDecision, type ExecutionAdmissionFloor,
   type ExecutionAdmissionLookup, type ExecutionAdmissionReceipt, type ExecutionAdmissionStore,
 } from './execution-admission.js';
+import { openDetachedAdmissionV2History, parseExecutionAdmissionV2CutoverPins, type DetachedAdmissionV2Pin } from './execution-admission-v2-archive.js';
 import { readDetachedArchive } from './execution-admission-archive.js';
 import { canonical } from './pq-documents.js';
 import { hybridSign, hybridVerify, type HybridPrivateKey, type HybridSignature } from './pq.js';
@@ -26,6 +27,7 @@ const DDL = Object.freeze({
   admission_records: 'CREATE TABLE admission_records (seq INTEGER PRIMARY KEY CHECK(seq BETWEEN 1 AND 2560), body TEXT NOT NULL CHECK(length(body)<=8192)) STRICT',
   admission_seals: 'CREATE TABLE admission_seals (segment INTEGER PRIMARY KEY CHECK(segment BETWEEN 1 AND 4), body TEXT NOT NULL CHECK(length(body)<=8192)) STRICT',
 });
+const CUTOVER_DDL = 'CREATE TABLE admission_cutover (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL CHECK(length(body)<=8192)) STRICT';
 const MIGRATION_DOMAIN = 'sigilrail-execution-admission-migration:v1\n';
 const SEGMENT_DOMAIN = 'sigilrail-execution-admission-segment:v1\n';
 type Migration = { format: 1; stream: string; v1Root: string; terminal: ExecutionAdmissionFloor; archiveDigest: string;
@@ -35,8 +37,10 @@ type Seal = { format: 1; stream: string; migrationDigest: string; segment: numbe
 type Signed<T> = { payload: T; signature: HybridSignature };
 type Entry = { receipt: ExecutionAdmissionReceipt; digest: string };
 type State = { migration: Signed<Migration>; migrationDigest: string; entries: Entry[]; byOperation: Map<string, Entry>;
-  manifestHead: string | null; sealed: number; manifestDigests: string[] };
-export type ExecutionAdmissionV2Store = ExecutionAdmissionStore & { migrationFloor: ExecutionAdmissionFloor; expectedMigrationDigest?: string };
+  manifestHead: string | null; sealed: number; manifestDigests: string[]; cutover?: Cutover };
+type Cutover = { format: 1; kind: 'frozen'; endpoint: ExecutionAdmissionFloor } |
+  { format: 1; kind: 'successor'; endpoint: ExecutionAdmissionFloor; archiveDigests: string[] };
+export type ExecutionAdmissionV2Store = ExecutionAdmissionStore & { migrationFloor: ExecutionAdmissionFloor; expectedMigrationDigest?: string; archivePins?: readonly DetachedAdmissionV2Pin[] };
 type V2Store = ExecutionAdmissionV2Store;
 export type DetachedAdmissionV2Verification = Pick<V2Store, 'roots' | 'scopes' | 'migrationFloor'> & { expectedMigrationDigest: string };
 export type DetachedAdmissionV2Segment = { format: 1; manifest: Signed<Seal>; receipts: ExecutionAdmissionReceipt[] };
@@ -111,17 +115,39 @@ function replay(db: SqliteDatabase, cfg: V2Store): State {
   const verifyReceipt = prepareExecutionAdmissionReceiptVerifier(cfg.roots);
   const integrity = db.prepare('PRAGMA quick_check(1)').all();
   if (integrity.length !== 1 || integrity[0]?.quick_check !== 'ok') throw new Error('Admission V2 integrity check failed');
-  const defs = db.prepare('SELECT type,name,CASE WHEN length(sql)<1024 THEN sql END AS sql FROM sqlite_schema ORDER BY name LIMIT 4').all();
-  if (defs.length !== 3 || defs.some(d => d.type !== 'table' || typeof d.name !== 'string' ||
-      !Object.hasOwn(DDL, d.name) || d.sql !== DDL[d.name as keyof typeof DDL])) throw new Error('Unexpected Admission V2 schema');
+  const defs = db.prepare('SELECT type,name,CASE WHEN length(sql)<1024 THEN sql END AS sql FROM sqlite_schema ORDER BY name LIMIT 5').all();
+  const cutoverTable = defs.find(d => d.name === 'admission_cutover');
+  if (defs.length !== 3 + Number(!!cutoverTable) || defs.some(d => d.type !== 'table' || typeof d.name !== 'string' ||
+      (d.name === 'admission_cutover' ? d.sql !== CUTOVER_DDL :
+       !Object.hasOwn(DDL, d.name) || d.sql !== DDL[d.name as keyof typeof DDL]))) throw new Error('Unexpected Admission V2 schema');
+  let cutover: Cutover | undefined;
+  let detached: ReturnType<ReturnType<typeof openDetachedAdmissionV2History>['replayRows']> | undefined;
+  if (cutoverTable) {
+    const raw = parseBody(db.prepare('SELECT ' + boundedBody + ' FROM admission_cutover WHERE id=1').all()[0]) as Cutover | null;
+    const endpoint = executionAdmissionFloorV2.parse(raw?.endpoint);
+    if (raw?.kind === 'frozen' && equal(raw, { format: 1, kind: 'frozen', endpoint })) {
+      cutover = raw;
+    } else if (raw?.kind === 'successor' && cfg.archivePins && cfg.expectedMigrationDigest &&
+        equal(raw, { format: 1, kind: 'successor', endpoint, archiveDigests: cfg.archivePins.map(pin => pin.digest) })) {
+      cutover = raw;
+      detached = openDetachedAdmissionV2History({ ...cfg, expectedMigrationDigest: cfg.expectedMigrationDigest }, cfg.archivePins).replayRows();
+    } else {
+      throw new Error('Admission V2 cutover requires its original archive content pins');
+    }
+  }
   const raw = parseBody(db.prepare('SELECT ' + boundedBody + ' FROM admission_migration WHERE id=1').all()[0]) as Signed<Migration>;
   const archiveDigest = raw?.payload?.archiveDigest;
   if (typeof archiveDigest !== 'string' || !/^[a-f0-9]{64}$/.test(archiveDigest)) throw new Error('Invalid migration archive digest');
   const count = cfg.migrationFloor.sequence;
-  const rows = db.prepare('SELECT seq,' + boundedBody + ' FROM admission_records ORDER BY seq LIMIT ?')
+  const hotRows = db.prepare('SELECT seq,' + boundedBody + ' FROM admission_records ORDER BY seq LIMIT ?')
     .all(count + MAX_SEGMENTS * ADMISSION_SEGMENT_CAPACITY + 1);
+  const archived = detached?.receipts ?? [];
+  if (detached && (archived.length === 0 || hotRows.length < count)) throw new Error('Admission V2 detached prefix incomplete');
+  const rows = [...hotRows.slice(0, count), ...archived.map(r => ({ seq: r.payload.sequence, body: canonical(r) })),
+    ...hotRows.slice(count)];
   if (rows.length < count || rows.length > count + MAX_SEGMENTS * ADMISSION_SEGMENT_CAPACITY) throw new Error('Admission V2 history size invalid');
-  const seals = db.prepare('SELECT segment,' + boundedBody + ' FROM admission_seals ORDER BY segment LIMIT 5').all();
+  const hotSeals = db.prepare('SELECT segment,' + boundedBody + ' FROM admission_seals ORDER BY segment LIMIT 5').all();
+  const seals = [...(detached?.manifests ?? []).map(m => ({ segment: m.payload.segment, body: canonical(m) })), ...hotSeals];
   if (seals.length !== Math.floor((rows.length - count) / ADMISSION_SEGMENT_CAPACITY)) throw new Error('Admission V2 history directory incomplete');
 
   const legacy: Entry[] = [];
@@ -136,7 +162,7 @@ function replay(db: SqliteDatabase, cfg: V2Store): State {
   for (let i = 0; i < count; i++) legacy.push(read(i, legacy.at(-1), 1));
   if (legacy.at(-1)?.digest !== cfg.migrationFloor.digest) throw new Error('Original admission terminal receipt did not match');
   const migration = verifySigned(raw, migrationBody(cfg, legacy, archiveDigest), MIGRATION_DOMAIN, cfg);
-  const state: State = { migration, migrationDigest: hash(migration), entries: [], byOperation: new Map(), sealed: 0, manifestHead: null, manifestDigests: [] };
+  const state: State = { migration, migrationDigest: hash(migration), entries: [], byOperation: new Map(), sealed: 0, manifestHead: null, manifestDigests: [], cutover };
   if (cfg.expectedMigrationDigest && cfg.expectedMigrationDigest !== state.migrationDigest) throw new Error('Admission V2 migration pin mismatch');
   legacy.forEach(e => append(state, e));
 
@@ -155,6 +181,10 @@ function replay(db: SqliteDatabase, cfg: V2Store): State {
     }
   }
   requireFloor(state, cfg.retainedFloor);
+  if (cutover) {
+    requireFloor(state, cutover.endpoint);
+    if (cutover.kind === 'frozen' && cutover.endpoint.sequence !== state.entries.length) throw new Error('Frozen admission history changed');
+  }
   return state;
 }
 
@@ -301,6 +331,90 @@ export function retainExecutionAdmissionV2Floor(cfg: V2Store, proposed: Executio
   return { ...next, verifiedThrough: snapshot.entries.length, sealedSegments: snapshot.sealed, manifestHead: snapshot.manifestHead };
 }
 
+/**
+ * Offline one-shot cutover. The complete original store is frozen before a distinct create-only
+ * successor can appear. An ambiguous publication is deliberately not retryable.
+ */
+export function activateExecutionAdmissionV2Archive(cfg: V2Store, output: string) {
+  if (!cfg.expectedMigrationDigest || !cfg.retainedFloor || !cfg.archivePins) {
+    throw new Error('Archive cutover requires a pinned migration, exact retained terminal and detached archives');
+  }
+  const pins = parseExecutionAdmissionV2CutoverPins(cfg.archivePins);
+  const path = resolve(output), parent = dirname(path);
+  const directory = openSync(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const opened = fstatSync(directory);
+    const assertDirectory = () => {
+      const current = lstatSync(parent);
+      if (!current.isDirectory() || current.uid !== process.getuid?.() || (current.mode & 0o077) ||
+          current.dev !== opened.dev || current.ino !== opened.ino || realpathSync(parent) !== parent) {
+        throw new Error('Admission successor requires a stable private directory');
+      }
+    };
+    assertDirectory();
+    if (['', '-journal', '-wal', '-shm'].some(suffix => lstatSync(path + suffix, { throwIfNoEntry: false }))) {
+      throw new Error('Admission successor destination must not exist');
+    }
+    const archive = openDetachedAdmissionV2History({ ...cfg, expectedMigrationDigest: cfg.expectedMigrationDigest }, pins);
+    const { db: source, checkIdentity } = open(cfg.db, false);
+    try {
+      source.exec('BEGIN EXCLUSIVE');
+      checkIdentity();
+      const state = replay(source, cfg), endpoint = executionAdmissionFloorV2.parse(cfg.retainedFloor);
+      if (state.cutover || endpoint.sequence !== state.entries.length || endpoint.sequence <= cfg.migrationFloor.sequence ||
+          state.manifestDigests[archive.range.segments - 1] !== archive.range.manifestDigest) {
+        throw new Error('Archive cutover requires an unfrozen complete source and exact sealed prefix');
+      }
+      requireFloor(state, { sequence: archive.range.last, digest: archive.range.receiptDigest });
+
+      const scratch = mkdtempSync(join(parent, '.admission-successor-')), file = join(scratch, 'admission.sqlite');
+      try {
+        const { db: successor, checkIdentity: checkSuccessor } = open(file, true);
+        try {
+          successor.exec('BEGIN EXCLUSIVE');
+          Object.values(DDL).forEach(def => successor.exec(def));
+          successor.exec(CUTOVER_DDL);
+          successor.prepare('INSERT INTO admission_cutover VALUES (1, ?)').run(canonical({
+            format: 1, kind: 'successor', endpoint, archiveDigests: pins.map(pin => pin.digest),
+          } satisfies Cutover));
+          successor.prepare('INSERT INTO admission_migration VALUES (1, ?)').run(canonical(state.migration));
+          const put = successor.prepare('INSERT INTO admission_records VALUES (?, ?)');
+          for (const { receipt } of state.entries) {
+            const seq = receipt.payload.sequence;
+            if (seq < archive.range.first || seq > archive.range.last) put.run(seq, canonical(receipt));
+          }
+          const putSeal = successor.prepare('INSERT INTO admission_seals VALUES (?, ?)');
+          for (const row of source.prepare('SELECT segment,' + boundedBody + ' FROM admission_seals WHERE segment > ? ORDER BY segment')
+            .all(archive.range.segments)) putSeal.run(Number(row.segment), canonical(parseBody(row)));
+          const restored = replay(successor, cfg);
+          if (restored.migrationDigest !== state.migrationDigest || restored.entries.length !== state.entries.length ||
+              restored.entries.some((e, i) => e.digest !== state.entries[i]?.digest) || !equal(restored.manifestDigests, state.manifestDigests)) {
+            throw new Error('Admission successor read-back differs from verified source');
+          }
+          checkSuccessor();
+          successor.exec('COMMIT');
+        } finally { successor.close(); }
+
+        // All verification and preparation precede the irreversible freeze.
+        assertDirectory();
+        checkIdentity();
+        source.exec(CUTOVER_DDL);
+        source.prepare('INSERT INTO admission_cutover VALUES (1, ?)').run(canonical({ format: 1, kind: 'frozen', endpoint } satisfies Cutover));
+        source.exec('COMMIT');
+        checkIdentity();
+        assertDirectory();
+        linkSync(file, path);
+      } finally {
+        assertDirectory();
+        rmSync(scratch, { recursive: true, force: true });
+      }
+      fsyncSync(directory);
+      assertDirectory();
+      return { sequence: endpoint.sequence, digest: endpoint.digest, detachedThrough: archive.range.last };
+    } finally { source.close(); }
+  } finally { closeSync(directory); }
+}
+
 /** Exclusive SQLite writer, in-memory exact index rebuilt from signed receipts and segment seals at startup. */
 export function openExecutionAdmissionV2(input: V2Store, key: HybridPrivateKey) {
   const cfg = structuredClone(input);
@@ -313,6 +427,7 @@ export function openExecutionAdmissionV2(input: V2Store, key: HybridPrivateKey) 
     db.exec('BEGIN EXCLUSIVE');
     checkIdentity();
     state = replay(db, cfg);
+    if (state.cutover?.kind === 'frozen') throw new Error('Admission V2 source is permanently frozen');
     db.exec('COMMIT');
   } catch (error) { db.close(); throw error; }
   let failed = false;
