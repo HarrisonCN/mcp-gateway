@@ -80,6 +80,9 @@ reconnects are shared and need no changes.
    - releases are gated on the required checks of the merge commit: see [release-gates.md](release-gates.md)
 4. Keep PRs focused — one feature or fix per PR
 5. Write a clear PR description explaining the motivation
+6. For each affected execution, storage, crypto, build or resource path, follow the
+   [Performance Ledger](perf/ledger.md). Record the baseline, comparable workload,
+   regression result and evidence; explain when no performance path is affected.
 
 ## Reporting Issues
 

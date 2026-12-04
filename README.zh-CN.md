@@ -144,4 +144,6 @@ R1.1 提取共享派发检查，并加入可独立运行的非 MCP 示例。[架
 从[贡献指南](docs/CONTRIBUTING.md)开始。普通客户端使用受限密钥，不要和运维账号混用：运维角色可以配置 stdio 服务执行的命令。
 安全问题请通过私有渠道提交，不要发到公开 Issue。
 
+参见[性能台账](docs/perf/ledger.md)，了解每轮性能回归要求及实测证据。
+
 [MIT 许可证](LICENSE) · HarrisonCN

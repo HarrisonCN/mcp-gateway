@@ -1,0 +1,76 @@
+# Sigilrail Performance Ledger
+
+Project Hypervelocity is part of every Sigilrail architecture phase. The
+10,000× challenge is a research direction, not a promised result or a release
+criterion. Compare compiler, startup, crypto, storage, protocol, scheduler
+and strict end-to-end workloads separately. Never multiply local speedups
+to infer system speedup.
+
+## Contribution contract
+
+1. Scan the current repository and pin both baseline and candidate commits.
+2. Identify affected workloads and invariants before implementing. Record
+   the profile and resource complexity whenever a hot path changes.
+3. Build the change, establish functional/security equivalence and run
+   relevant regression and performance tests before requesting review.
+4. Compare equal work under the same security mode, hardware, runtime,
+   dependencies, network/storage conditions, load and warmup. Keep cold,
+   warm, incremental, component and end-to-end results distinct. Label
+   unsupported or unmeasured scenarios instead of estimating an acceleration.
+5. On each PR record the affected benchmark and link the raw runs and
+   resulting CI. If no runtime, build or storage path changes, explain why
+   no performance run is applicable. Keep larger performance experiments in
+   separate PRs when that avoids contention with feature development.
+
+No result is valid if it deletes functionality or weakens authorization,
+including the final dispatch check, cryptographic strength, durability,
+independent admission or required witnessing, history, tenant isolation,
+resource bounds, necessary tests or release verification. Existing security
+and production gates remain in force. Alternative languages, runtimes,
+storage engines and hardware are open for investigation only when the
+measured benefit and functional/security equivalence justify them.
+
+## Entry template
+
+| Field | Record |
+|---|---|
+| Baseline / candidate | Exact SHAs, dependencies, runtime, configuration and security mode |
+| Workload / environment | Seed, sample count, data volume, concurrency, warmup, contact with real IO, hardware and OS |
+| Bottleneck and strategy | Profile evidence, behavior changed, and complexity before / after at the measured scale |
+| Timing and throughput | Raw samples, median and tails, throughput, errors / timeouts, uncertainty and comparison method |
+| Resources | CPU, allocations / GC, RSS, event-loop lag and storage / network metrics when relevant |
+| Equivalence | Expected artifacts and API behaviors; positive, negative, and security regression evidence |
+| Outcome | Verified workload-specific ratio; remaining limits, unmeasured items and exact remote CI links |
+
+## H1.0 / first local measurements
+
+- **Baseline:** [df3b523](https://github.com/HarrisonCN/sigilrail/commit/df3b5230902381063656e971c78635a48d47331e).
+  Tooling and candidate flags: [68e2d7a](https://github.com/HarrisonCN/sigilrail/commit/68e2d7ac90db86450a8e9f4165a932277d87e7c2), in [PR #318](https://github.com/HarrisonCN/sigilrail/pull/318).
+  Subsequent governance documentation does not change benchmark or executable inputs.
+- **Host and method:** Linux x64, Node 24.22.3 and TypeScript 5.9.3, same cloud
+  host, three alternating paired builds. Not Gate B dedicated hardware.
+  Reproduce with the [H1 harness](hypervelocity-h1.md).
+- **Local type checking, no change:** full median 6.94 s; optional cached
+  check 1.56 s, **4.45×** for this workload. Cold cache 6.77 → 7.14 s; one
+  documentation-only source edit 6.69 → 6.83 s. Both modes correctly
+  reported the same deliberate error. This skips redundant analysis only
+  when TypeScript can reuse unchanged state. Runtime complexity is unchanged.
+- **Full build:** one observed baseline 8.56 s, 1,040 emitted files; production
+  build unchanged. Experimental incremental emission was not adopted after
+  declaration bytes diverged following an edit.
+- **Gateway baseline:** 4,000 local memory-store requests, seed 42, concurrency
+  16, 997.58 req/s, p99 43.07 ms and zero unexpected errors. A baseline, not a
+  strict-mode or before/after speedup. Five cold startup samples yield median
+  268 ms (minimal) and 383.7 ms (all features); these are different configs.
+- **Admission V1 baseline:** 320 real POSIX SQLite transactions: claim p50/p99
+  2.76/6.71 ms, historic lookup p50/p99 0.73/1.43 ms, total history replay
+  156.85 ms, DB 1,789,952 bytes. The sampling profile found native signing,
+  verifying and key imports ahead of SQLite opening.
+- **Native public key reuse feasibility:** 0.369 → 0.337 ms/op median across five
+  paired rounds for the same valid hybrid signature, **1.10×**. Both signatures
+  still verified and six differential cases matched. This is a microbenchmark
+  only; no production signer, verifier, storage or authorization changed.
+- **Not measured as improvements:** full compile, full test suite, strict
+  end-to-end runtime, memory delta, storage throughput, multicore, hardware
+  comparison, long-running stability and other protocol profiles. No system
+  acceleration factor or claim of 10,000×. Production Gates A–C are unchanged.

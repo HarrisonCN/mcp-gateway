@@ -148,4 +148,6 @@ These paths have local integration coverage. They do not establish remote busine
 Start with the [contribution guide](docs/CONTRIBUTING.md). Use a scoped key for ordinary clients and keep operator
 access separate: operators can configure commands for stdio servers. Report vulnerabilities privately, not in public issues.
 
+See the [Performance Ledger](docs/perf/ledger.md) for benchmark evidence and the performance review contract.
+
 [MIT license](LICENSE) · HarrisonCN
