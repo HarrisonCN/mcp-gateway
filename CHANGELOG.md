@@ -9,14 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Security
-
-- Bind covered Gateway and API upstream dispatches to a shared execution context; recheck after queueing and restrict controlled non-MCP requests. [Architecture notes](docs/architecture/runtime-execution-r1.md)
-
-- Add opt-in Phase VIII.1 runtime checks for direct API-key-authenticated Gateway tool calls, with nonce-bound freshness, a persistent replica floor and post-queue enforcement. [Operational boundaries](docs/v18/security-runtime-enforcement-phase8.md)
-
-- Add an opt-in independent hybrid Witness, V1 terminal migration, recoverable V2 publication and operator-bound durable retries. [Deployment guide](docs/v18/security-distributed-trust-phase7.md)
-
 ### Changed
 
 - The project is now called **Sigilrail** (formerly mcp-gateway). New logo and brand assets in `assets/brand/`,
@@ -46,6 +38,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Use a single-pass parser for upstream environment placeholders.
 
 See the [post-quantum security foundation](docs/v18/security-foundation.md) for migration details.
+
+## [18.0.0-rc.3] - 2026-12-04
+
+Pre-release for staging and compatibility validation. The stable npm channel,
+package and image names, and configuration schema version are unchanged.
+
+### Security
+
+- Bind covered Gateway and API upstream dispatches to a shared execution context; recheck after queueing and restrict controlled non-MCP requests. [Architecture notes](docs/architecture/runtime-execution-r1.md)
+
+- Add opt-in Phase VIII.1 runtime checks for direct API-key-authenticated Gateway tool calls, with nonce-bound freshness, a persistent replica floor and post-queue enforcement. [Operational boundaries](docs/v18/security-runtime-enforcement-phase8.md)
+
+- Add an opt-in independent hybrid Witness, V1 terminal migration, recoverable V2 publication and operator-bound durable retries. [Deployment guide](docs/v18/security-distributed-trust-phase7.md)
+
+### Added
+
+- Run an independent hybrid Witness and a standalone, loopback-only Connect JSON
+  adapter example, without changing the existing MCP or REST protocol contracts.
+
+### Fixed
+
+- Recheck approved dispatch after an upstream queue slot is acquired, and normalize
+  Connect base paths in one pass while preserving their query strings.
+- Use schema v13 for current-build soak fixtures while keeping historical baselines
+  compatible.
+
+Witnessed runtime authorization is opt-in. Non-MCP admin dispatch remains unavailable
+in witnessed mode; Live Audit V2 and key proof of possession are not part of this
+candidate. Stable assurance gates A–C remain open.
 
 ## [18.0.0-rc.2] - 2026-12-03
 
