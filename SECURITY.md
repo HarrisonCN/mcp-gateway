@@ -118,3 +118,5 @@ posture (never key material).
 In scope: the gateway (`src/`), the dashboard, the published npm package and container image. Vulnerabilities in
 upstream MCP servers you connect are out of scope, but reports about the gateway failing to contain them (scope
 bypasses, cross-session data leaks, request smuggling between sessions) are very welcome.
+
+The development branch contains an experimental independent hybrid witness with a separate recovery boundary. [Phase VII security boundaries](docs/v18/security-distributed-trust-phase7.md)

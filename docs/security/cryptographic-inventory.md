@@ -82,3 +82,5 @@ See [operator requirements and limits](../v18/security-trust-phase4.md).
 
 [Phase V hardening](../v18/security-fabric-phase5.md) authenticates the canonical bytes stored in each revision.
 Receipt v1 and its signature context are unchanged; they still do not provide network freshness.
+
+Phase VII adds two application contexts, `sigilrail-trust-authority-candidate:v2` (Ed25519) and `sigilrail-trust-witness-receipt:v2` (Ed25519 and native ML-DSA-65). SHA-256 binds roots, snapshots, requests and predecessors. [Phase VII security boundaries](../v18/security-distributed-trust-phase7.md)

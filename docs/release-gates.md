@@ -109,3 +109,5 @@ How to run gates A / B / C, their criteria and what the maintainer has to provid
 
 A short soak (30–45 min) on a shared machine shows the harness and the invariants work; it is not the gate, and its
 latency numbers are not comparable with a baseline measured at another time on a busy machine.
+
+Phase VII requires process evidence for the Witness, Authority migration, and recovery on the candidate SHA. Gate A, Gate B and Gate C remain open. [Phase VII security boundaries](v18/security-distributed-trust-phase7.md)

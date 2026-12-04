@@ -263,3 +263,5 @@ See [durable trust](../v18/security-trust-phase4.md).
 
 [Phase V hardening](../v18/security-fabric-phase5.md) checks sidecar paths and canonical stored rows.
 Filesystem ownership and trusted ancestors remain deployment assumptions; these checks do not isolate the store from other processes with the same operator UID.
+
+The Authority and Witness have separate service identities and signing keys. Single database restoration is detected against separately retained evidence. Simultaneous recovery of all trust boundaries to an old head and compromise of a privileged Witness account remain residual risks. [Phase VII security boundaries](../v18/security-distributed-trust-phase7.md)

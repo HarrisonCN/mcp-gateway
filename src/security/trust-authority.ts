@@ -1,11 +1,14 @@
 /** Local reference authority. The deployment operator maintains the release pin outside DB backups. */
 import { createHash, createPrivateKey, createPublicKey, sign, timingSafeEqual } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { boundedBody, listenLocal, protectedText, serverLimits, serviceTls, tlsOptions, TrustHttpError, trustResponse } from './trust-service-io.js';
+import { createServer, type IncomingMessage, type RequestListener } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import { isAbsolute } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
-import { applyDurableTrust, durableTrustDigest, readDurableTrustHead } from './durable-trust.js';
+import { applyDurableTrust, durableTrustDigest, enableIndependentWitness, readDurableTrustHead, recordedOperation } from './durable-trust.js';
+import { authorityPublisher, independentWitness } from './authority-publication.js';
+import { hash, verifyPublication } from './witness-v2.js';
 import { canonical } from './pq-documents.js';
 import { ed25519PublicKey } from './pq.js';
 import { trustId, trustTime, trustVersion, type TrustSnapshot } from './trust-store.js';
@@ -21,7 +24,7 @@ const auth = z.object({ id: trustId, tokenSha256: digest, role,
   scope: selector.pick({ subject: true, tenant: true, purpose: true }).strict().optional() }).strict();
 const config = z.object({ port: z.number().int().min(1024).max(65535), db: absolutePath, pinFile: absolutePath,
   signingKeyFile: absolutePath, witnessPublicKey: z.string().max(256), domain: trustId, storeId: trustId, witnessId: trustId,
-  operators: z.array(auth).min(1).max(32) }).strict();
+  independentWitness: independentWitness.optional(), tls: serviceTls.optional(), operators: z.array(auth).min(1).max(32) }).strict();
 const pinSchema = z.object({ revision: trustVersion, receiptDigest: digest }).strict();
 const requestBase = z.object({ operationId: trustId, expectedRevision: trustVersion, expectedSnapshotDigest: digest, target: selector });
 const mutation = z.discriminatedUnion('action', [
@@ -44,38 +47,24 @@ class Refusal extends Error {
   constructor(readonly status: number, readonly code: string) { super(code); }
 }
 
-function fileText(path: string, limit: number, secret: boolean): string {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.nlink !== 1 || st.size < 1 || st.size > limit ||
-        (secret ? st.uid !== process.getuid?.() || !!(st.mode & 0o077) : !!(st.mode & 0o022))) {
-      throw new Error('Unprotected or oversized authority file');
-    }
-    const buf = Buffer.alloc(st.size + 1);
-    let at = 0;
-    while (at < buf.length) {
-      const n = readSync(fd, buf, at, buf.length - at, at);
-      if (!n) break;
-      at += n;
-    }
-    if (at !== st.size) throw new Error('Authority file changed while reading');
-    return new TextDecoder('utf-8', { fatal: true }).decode(buf.subarray(0, at));
-  } finally { closeSync(fd); }
-}
 
 function setup(path: string) {
   if (process.platform === 'win32' || typeof process.getuid !== 'function') throw new Error('Authority requires a supported POSIX deployment');
-  const cfg = config.parse(JSON.parse(fileText(path, 32768, true)));
+  const cfg = config.parse(JSON.parse(protectedText(path, 32768, true)));
   if (new Set(cfg.operators.map(o => o.id)).size !== cfg.operators.length ||
       new Set(cfg.operators.map(o => o.tokenSha256)).size !== cfg.operators.length ||
       cfg.operators.some(o => (o.role === 'read' || o.role === 'anchor') === !!o.scope)) {
     throw new Error('Invalid authority role assignment');
   }
-  const key = createPrivateKey(fileText(cfg.signingKeyFile, 4096, true));
+  const key = createPrivateKey(protectedText(cfg.signingKeyFile, 4096, true));
   const pinned = ed25519PublicKey(cfg.witnessPublicKey);
   if (key.asymmetricKeyType !== 'ed25519' || !createPublicKey(key).equals(pinned)) throw new Error('Authority key does not match configured root');
   const witness = { domain: cfg.domain, storeId: cfg.storeId, witnessId: cfg.witnessId, publicKey: cfg.witnessPublicKey };
+  const r = cfg.independentWitness?.roots;
+  if (r && (!cfg.tls || r.domain !== cfg.domain || r.storeId !== cfg.storeId || r.authorityId !== cfg.witnessId ||
+      r.authorityPublicKey !== cfg.witnessPublicKey || cfg.port === cfg.independentWitness!.endpoint.port)) {
+    throw new Error('Invalid independent witness binding');
+  }
   return { cfg, witness, key };
 }
 type Setup = ReturnType<typeof setup>;
@@ -92,45 +81,43 @@ function issue(snapshot: TrustSnapshot, previous: string | null, time: number, s
 /** Explicit, exclusive provisioning. Never runs as a startup fallback. Only pin metadata is emitted. */
 export function initializeLocalAuthority(path: string): Pin {
   const s = setup(path);
+  if (s.cfg.independentWitness) throw new Error('Bootstrap the V1 terminal before explicit V2 migration');
   const genesis: TrustSnapshot = { format: 1, revision: 1, keys: [] };
   const receipt = issue(genesis, null, Date.now(), s);
   applyDurableTrust(s.cfg.db, s.witness, genesis, receipt, true);
   return receiptPin(receipt);
 }
 
-const MAX_BODY = 16384;
-async function input(req: IncomingMessage): Promise<Mutation> {
-  const n = req.headers['content-length'];
-  if (req.headers['content-type'] !== 'application/json' || req.headers['transfer-encoding'] ||
-      typeof n !== 'string' || !/^[1-9][0-9]{0,4}$/.test(n)) throw new Refusal(400, 'InvalidInput');
-  if (Number(n) > MAX_BODY) throw new Refusal(413, 'InputTooLarge');
-  const parts: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size > Number(n)) throw new Refusal(413, 'InputTooLarge');
-    parts.push(chunk);
-  }
-  try {
-    if (size !== Number(n)) throw new Error('Incomplete body');
-    return mutation.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts))));
-  } catch { throw new Refusal(400, 'InvalidInput'); }
+export function migrateLocalAuthority(path: string, commit: boolean) {
+  const { cfg, witness } = setup(path);
+  const roots = cfg.independentWitness?.roots;
+  if (!roots) throw new Error('Independent witness roots required');
+  const pin = pinSchema.parse(JSON.parse(protectedText(cfg.pinFile, 256, false)));
+  const head = readDurableTrustHead(cfg.db, witness);
+  if (!matches(pin, roots.terminal) || !matches(receiptPin(head.receipt), pin)) throw new Error('Wrong V1 terminal');
+  if (commit) enableIndependentWitness(cfg.db, witness, hash(roots), roots.terminal);
+  return { ok: true, committed: commit, terminalRevision: pin.revision, rootDigest: hash(roots) };
 }
 
-function response(res: ServerResponse, status: number, data: unknown): void {
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', Connection: 'close' });
-  res.end(JSON.stringify(data));
+async function input(req: IncomingMessage): Promise<Mutation> {
+  const body = await boundedBody(req, 16384);
+  const result = mutation.safeParse(body);
+  if (!result.success) throw new Refusal(400, 'InvalidInput');
+  return result.data;
 }
 
 const transition = { activate: 'active', revoke: 'revoked', compromise: 'compromised' } as const;
 
 export async function startLocalAuthority(path: string) {
   const s = setup(path);
+  const independent = s.cfg.independentWitness;
+  const rootHash = independent && hash(independent.roots);
+  const publish = independent && authorityPublisher(s.cfg.db, s.witness, s.key, independent);
   let lastPin: Pin | undefined;
 
   function state() {
     try {
-      const pin = pinSchema.parse(JSON.parse(fileText(s.cfg.pinFile, 256, false)));
+      const pin = pinSchema.parse(JSON.parse(protectedText(s.cfg.pinFile, 256, false)));
       if (lastPin && (pin.revision < lastPin.revision ||
           (pin.revision === lastPin.revision && !matches(pin, lastPin)))) throw new Error('Pin rolled back');
       const current = readDurableTrustHead(s.cfg.db, s.witness);
@@ -156,15 +143,38 @@ export async function startLocalAuthority(path: string) {
     return operator;
   }
 
-  function stage(op: Mutation, operator: Operator) {
+  async function stage(op: Mutation, operator: Operator) {
     const expectedRole = op.action === 'register' ? 'register' :
       op.action === 'revoke' || op.action === 'compromise' ? 'revoke' : 'lifecycle';
     if (operator.role !== expectedRole || !operator.scope || !sameScope(operator.scope, op.target)) {
       throw new Refusal(403, 'Forbidden');
     }
-    const { current, released } = state();
+    const id = hash([operator.id, operator.scope, op.operationId]);
+    const request = hash(op);
+    const lookup = () => {
+      if (!rootHash) return undefined;
+      const prior = recordedOperation(s.cfg.db, rootHash, id, s.cfg.witnessPublicKey);
+      if (!prior) return undefined;
+      if (prior.request !== request) throw new Refusal(409, 'OperationConflict');
+      const proof = prior.evidence && independent ? verifyPublication(prior.evidence, independent.roots) : undefined;
+      if (proof && (proof.receipt.payload.authorityReceiptDigest !== prior.receiptDigest || proof.receipt.payload.revision !== prior.revision)) {
+        throw new Refusal(503, 'InvalidOperationEvidence');
+      }
+      return { operationId: op.operationId, revision: prior.revision, receiptDigest: prior.receiptDigest,
+        witnessReceiptDigest: proof ? hash(proof.receipt) : undefined, state: proof ? 'Published' : 'AwaitingWitness' };
+    };
+    const prior = lookup();
+    if (prior?.state === 'Published') return prior;
+    const observed = publish ? await publish() : undefined;
+    // Another request may have committed while witness I/O was pending.
+    const committed = publish && lookup();
+    if (committed) return committed;
+    const { current, released } = rootHash
+      ? { current: readDurableTrustHead(s.cfg.db, s.witness, rootHash), released: true } : state();
     const previous = current.receipt.payload;
-    if (!released) throw new Refusal(409, 'ApprovalPending');
+    if (!released || (observed && hash(current.receipt) !== observed.receipt.payload.authorityReceiptDigest)) {
+      throw new Refusal(409, 'ApprovalPending');
+    }
     if (previous.revision !== op.expectedRevision || previous.snapshotDigest !== op.expectedSnapshotDigest) {
       throw new Refusal(409, 'RevisionConflict');
     }
@@ -192,55 +202,68 @@ export async function startLocalAuthority(path: string) {
       // Validate before signing; this in-memory CAS does not persist or expose the candidate.
       current.store.replace(next, previous.revision);
       const receipt = issue(next, previous.snapshotDigest, now, s);
-      try { applyDurableTrust(s.cfg.db, s.witness, next, receipt); }
+      try { applyDurableTrust(s.cfg.db, s.witness, next, receipt, false,
+        rootHash ? { roots: rootHash, id, request, signer: s.key } : undefined); }
       catch { throw new Refusal(503, 'CommitUnavailable'); }
-      return { ...receiptPin(receipt), snapshotDigest: receipt.payload.snapshotDigest, operationId: op.operationId };
+      let state = 'AwaitingIndependentPin';
+      if (publish) {
+        state = 'AwaitingWitness';
+        try { await publish(); state = 'Published'; } catch { /* The original committed operation remains retryable. */ }
+      }
+      return { state, ...receiptPin(receipt), snapshotDigest: receipt.payload.snapshotDigest, operationId: op.operationId };
     } catch (e) {
-      if (e instanceof Refusal) throw e;
+      if (e instanceof Refusal || e instanceof TrustHttpError) throw e;
       throw new Refusal(422, 'InvalidTransition');
     }
   }
 
-  state(); // Never start from a missing pin, corrupt history or a restored released revision.
-  let window = performance.now(), calls = 0;
-  const server = createServer({ headersTimeout: 2500, requestTimeout: 5000,
-    connectionsCheckingInterval: 1000, maxHeaderSize: 4096 }, async (req, res) => {
+  if (rootHash) readDurableTrustHead(s.cfg.db, s.witness, rootHash);
+  else state();
+  let window = performance.now();
+  const calls = new Map<string, number>();
+  const handler: RequestListener = async (req, res) => {
     try {
-      if (req.method === 'GET' && req.url === '/healthz') return response(res, 200, { ok: true });
-      const now = performance.now();
-      if (now - window >= 1000) { window = now; calls = 0; }
-      if (++calls > 12) throw new Refusal(429, 'Busy');
+      if (req.method === 'GET' && req.url === '/healthz') return trustResponse(res, 200, { ok: true });
       const operator = authorize(req);
+      const now = performance.now();
+      if (now - window >= 1000) { window = now; calls.clear(); }
+      // Authenticate before spending a work slot. Keep reads, administrative changes and publication independent.
+      const bucket = operator.role;
+      const n = (calls.get(bucket) ?? 0) + 1;
+      calls.set(bucket, n);
+      if (n > (bucket === 'read' ? 8 : 4)) throw new Refusal(429, 'Busy');
+      if (publish && (req.url === '/v2/current' || req.url === '/readyz') && req.method === 'GET' && operator.role === 'read') {
+        const publication = await publish();
+        return trustResponse(res, 200, req.url === '/readyz' ? { ok: true, revision: publication.receipt.payload.revision } : { publication });
+      }
+      if (publish && req.url === '/v2/publish' && req.method === 'POST' && operator.role === 'anchor') {
+        const publication = await publish();
+        return trustResponse(res, 200, { state: 'Published', revision: publication.receipt.payload.revision, receiptDigest: hash(publication.receipt) });
+      }
+      if (publish && (req.url === '/v1/current' || req.url === '/v1/status' || req.url === '/v1/candidate')) {
+        throw new Refusal(409, 'WitnessV2Required');
+      }
       if (req.method === 'GET' && (req.url === '/v1/current' || req.url === '/readyz') && operator.role === 'read') {
         const { current, released } = state();
         if (!released) throw new Refusal(503, 'ApprovalPending');
-        if (req.url === '/readyz') return response(res, 200, { ok: true, revision: current.snapshot.revision });
-        return response(res, 200, { snapshot: current.snapshot, receipt: current.receipt });
+        if (req.url === '/readyz') return trustResponse(res, 200, { ok: true, revision: current.snapshot.revision });
+        return trustResponse(res, 200, { snapshot: current.snapshot, receipt: current.receipt });
       }
       if (req.method === 'GET' && (req.url === '/v1/status' || req.url === '/v1/candidate') && operator.role === 'anchor') {
         const { current, currentPin, released } = state();
-        return response(res, 200, { ...currentPin, snapshotDigest: current.receipt.payload.snapshotDigest, released,
+        return trustResponse(res, 200, { ...currentPin, snapshotDigest: current.receipt.payload.snapshotDigest, released,
           ...(req.url === '/v1/candidate' ? { snapshot: current.snapshot } : {}) });
       }
       if (req.method === 'POST' && req.url === '/v1/transition') {
         if (operator.role === 'read' || operator.role === 'anchor') throw new Refusal(403, 'Forbidden');
-        return response(res, 202, { state: 'AwaitingIndependentPin', ...stage(await input(req), operator) });
+        return trustResponse(res, 202, await stage(await input(req), operator));
       }
-      return response(res, 404, { problem: 'NotFound' });
+      return trustResponse(res, 404, { problem: 'NotFound' });
     } catch (e) {
-      if (!res.headersSent && !res.destroyed) response(res, e instanceof Refusal ? e.status : 503,
-        { problem: e instanceof Refusal ? e.code : 'TrustUnavailable' });
+      if (!res.headersSent && !res.destroyed) trustResponse(res, e instanceof Refusal || e instanceof TrustHttpError ? e.status : 503,
+        { problem: e instanceof Refusal || e instanceof TrustHttpError ? e.code : 'TrustUnavailable' });
     }
-  });
-  server.maxConnections = 8;
-  server.maxRequestsPerSocket = 1;
-  server.setTimeout(5000, socket => socket.destroy());
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen({ host: '127.0.0.1', port: s.cfg.port, exclusive: true }, () => {
-      server.off('error', reject);
-      resolve();
-    });
-  });
-  return server;
+  };
+  const server = s.cfg.tls ? createHttpsServer({ ...serverLimits, ...tlsOptions(s.cfg.tls) }, handler) : createServer(serverLimits, handler);
+  return listenLocal(server, s.cfg.port);
 }

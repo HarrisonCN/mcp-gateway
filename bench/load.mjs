@@ -17,7 +17,9 @@
  * Window accounting uses the time a request was SENT: a call sent during a fault counts to that fault even when it
  * completes (times out) after the fault cleared. A window counts only calls to the server it faulted, and its
  * after-recovery phase (from 300 ms after the fault cleared) ends when the next fault starts; faults never overlap
- * (the next one waits until the previous cleared 1.5 s ago). The fault run sends twice the profile's requests.
+ * (the next one waits until the previous cleared 1.5 s ago). Each window reserves a portion of the fixed request
+ * budget for its post-recovery observations, even on a runner that can exhaust the active load before recovery.
+ * The fault run sends twice the profile's requests by default; elapsed time includes any wait for recovery.
  *
  * Note on memory: the gateway keeps a bounded request history (monitor, 100k records) — heap grows while it fills;
  * the growth numbers include it, which is why they are compared with a generous margin.
@@ -152,6 +154,7 @@ async function main() {
       for (let i = 0; i < 25; i++) await doCall(pick(rnd), rnd);
     }));
   }
+  const stdioPid = withFaults ? await stdioPidOf(gw) : undefined;
   const conn0 = { h: H.stats().connections, h2: H2.stats().connections };
   const tele0 = telemetrySnapshot(gw);
   gw.stages?.reset?.(); // 13.8.0: per-stage latency of the measured requests only
@@ -170,33 +173,45 @@ async function main() {
 
   // ── fault plan (deterministic: by request count) ──
   const faults = [];
-  let stdioPid;
   let sent = 0;
+  let nextFault = 0;
   const windows = [];
+  const recoveryGraceMs = 300;
   if (withFaults) {
     const at = (frac) => Math.floor(total * frac);
     faults.push(
       { at: at(0.25), server: 'h', name: 'http-replica-killed-1s', start: () => H2.down(), stop: () => H2.up() },
-      { at: at(0.5), server: 's', name: 'stdio-child-stalled-1s', start: async () => (stdioPid = await stdioPidOf(gw)) && process.kill(stdioPid, 'SIGUSR1'), stop: () => stdioPid && process.kill(stdioPid, 'SIGUSR1') },
+      {
+        at: at(0.5), server: 's', name: 'stdio-child-stalled-1s',
+        start: () => {
+          if (!Number.isSafeInteger(stdioPid) || stdioPid <= 0) throw new Error('stdio fixture did not report its PID');
+          process.kill(stdioPid, 'SIGUSR1');
+        },
+        stop: () => process.kill(stdioPid, 'SIGUSR1'),
+      },
       { at: at(0.75), server: 'h', name: 'http-sessions-forgotten', start: () => H.forgetSessions(), stop: () => undefined, instant: true },
     );
   }
-  const fired = new Set();
-  const maybeFault = () => {
-    for (const f of faults) {
-      if (fired.has(f.name) || sent < f.at) continue;
-      // never overlap two faults: the next one waits until the previous cleared 1.5 s ago
-      const prev = windows[windows.length - 1];
-      if (prev && (!prev.clearedAt || performance.now() - prev.clearedAt < 1500)) return;
-      fired.add(f.name);
-      const w = { name: f.name, server: f.server, startedAt: performance.now(), clearedAt: 0, errors: 0, calls: 0, recoveredMs: -1, afterErrors: 0, afterCalls: 0 };
-      windows.push(w);
-      void Promise.resolve(f.start()).then(async () => {
+  const startFault = () => {
+    const f = faults[nextFault++];
+    const nextAt = faults[nextFault]?.at ?? total;
+    // Reserve the last 10% of each phase (at least one request) for observation after recovery.
+    const reserveAt = nextAt - Math.max(1, Math.ceil((nextAt - f.at) / 10));
+    const w = { name: f.name, server: f.server, startedAt: performance.now(), clearedAt: 0, reserveAt, ready: false };
+    windows.push(w);
+    w.recovery = (async () => {
+      try {
+        await f.start();
         if (!f.instant) await sleep(1000);
         await f.stop();
         w.clearedAt = performance.now();
-      });
-    }
+        await sleep(nextFault < faults.length ? 1500 : recoveryGraceMs + 1);
+      } catch (error) {
+        w.injectionError = String(error);
+      } finally {
+        w.ready = true;
+      }
+    })();
   };
 
   const results = [];
@@ -207,8 +222,16 @@ async function main() {
     Array.from({ length: concurrency }, async (_, wi) => {
       const rnd = mulberry32(seed + wi + 1);
       for (let i = 0; i < perWorker && sent < total; i++) {
+        let current = windows.at(-1);
+        // Wait before claiming a request, so concurrent workers cannot consume the reserved tail or start the
+        // next fault early. Recheck after await: another worker may already have advanced the phase.
+        while (current && !current.ready && sent >= current.reserveAt) {
+          await current.recovery;
+          current = windows.at(-1);
+        }
+        if (sent >= total) break;
+        if (faults[nextFault]?.at === sent) startFault();
         sent++;
-        maybeFault();
         if (sent === Math.floor(total / 2)) {
           gc();
           heapMid = process.memoryUsage().heapUsed;
@@ -217,27 +240,10 @@ async function main() {
         const r = await doCall(pick(rnd), rnd);
         r.at = sentAt;
         results.push(r);
-        for (let k = 0; k < windows.length; k++) {
-          const w = windows[k];
-          // a window only counts calls to the server it faulted, and its "after recovery" phase ends where the
-          // next fault starts (otherwise the next fault's errors are charged to the previous one)
-          if (r.op.split('@')[1] !== w.server) continue;
-          const next = windows[k + 1];
-          if (next && r.at >= next.startedAt) continue;
-          if (!w.clearedAt || r.at <= w.clearedAt) {
-            w.calls++;
-            if (!r.ok) w.errors++;
-          } else {
-            if (w.recoveredMs < 0 && r.ok) w.recoveredMs = r2(r.at - w.clearedAt);
-            if (r.at - w.clearedAt > 300) {
-              w.afterCalls++;
-              if (!r.ok) w.afterErrors++;
-            }
-          }
-        }
       }
     }),
   );
+  await Promise.all(windows.map((w) => w.recovery));
   const elapsed = performance.now() - t0;
   clearInterval(sampler);
   eld.disable();
@@ -246,6 +252,22 @@ async function main() {
   gc();
   const mem1 = process.memoryUsage();
   const tele1 = telemetrySnapshot(gw);
+
+  // Attribute by dispatch time, after every window is sealed. A slow response must not be assigned to
+  // a fault that began after its request was sent, or determine the first successful send by completion order.
+  const faultWindows = windows.map((w, index) => {
+    const end = windows[index + 1]?.startedAt ?? Infinity;
+    const calls = results.filter((r) => r.at >= w.startedAt && r.at < end && r.op.endsWith('@' + w.server));
+    const fault = calls.filter((r) => !w.clearedAt || r.at <= w.clearedAt);
+    const after = calls.filter((r) => w.clearedAt && r.at - w.clearedAt > recoveryGraceMs);
+    const firstSuccess = calls.reduce((first, r) => w.clearedAt && r.at > w.clearedAt && r.ok ? Math.min(first, r.at) : first, Infinity);
+    return {
+      name: w.name, server: w.server, calls: fault.length, errors: fault.filter((r) => !r.ok).length,
+      recoveredMs: Number.isFinite(firstSuccess) ? r2(firstSuccess - w.clearedAt) : -1,
+      afterRecovery: { calls: after.length, errors: after.filter((r) => !r.ok).length },
+      ...(w.injectionError ? { injectionError: w.injectionError } : {}),
+    };
+  });
 
   const summarize = (rs) => {
     const s = rs.map((r) => r.ms).sort((a, b) => a - b);
@@ -288,7 +310,7 @@ async function main() {
     // 13.8.0: where the time goes, per pipeline stage (gateway-side; `total` excludes HTTP parsing / socket time)
     stages: gw.stages?.report?.().stages ?? null,
     retries: { failovers: tele1.failovers - tele0.failovers, resends: tele1.resends - tele0.resends, recycles: tele1.recycles - tele0.recycles },
-    ...(withFaults ? { faultWindows: windows.map((w) => ({ name: w.name, server: w.server, calls: w.calls, errors: w.errors, recoveredMs: w.recoveredMs, afterRecovery: { calls: w.afterCalls, errors: w.afterErrors } })) } : {}),
+    ...(withFaults ? { faultWindows } : {}),
   };
   await gw.stop();
   await H.close();
@@ -363,7 +385,9 @@ if (cmp) {
       lines.push(`  ↑ only ${report.faultWindows.length} of 3 faults fired (raise --requests)`);
     }
     for (const w of report.faultWindows) {
-      const bad = w.afterRecovery.errors > 0 || w.recoveredMs < 0 || w.recoveredMs > 5000;
+      const bad = Boolean(w.injectionError) || w.afterRecovery.calls === 0 || w.afterRecovery.errors > 0 || w.recoveredMs < 0 || w.recoveredMs > 5000;
+      if (w.injectionError) lines.push(`  ↑ could not inject/clear ${w.name}: ${w.injectionError}`);
+      if (w.afterRecovery.calls === 0) lines.push(`  ↑ no post-recovery calls observed for ${w.name}`);
       lines.push(`| fault ${w.name}: errors ${w.errors}/${w.calls}, recovered ${w.recoveredMs} ms, after ${w.afterRecovery.errors}/${w.afterRecovery.calls} | | | must recover ≤ 5 s, 0 errors after |`);
       if (bad) failed = true;
     }

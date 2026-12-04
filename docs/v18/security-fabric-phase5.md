@@ -26,3 +26,5 @@ Run the known-behavior checks with `npm exec -- vitest run test/durable-trust-ph
 Next: introduce an independently administered single-writer authority that validates transitions before issuing receipts, pairs authoritative reads with explicit freshness checks, and can never silently fork on restore. Do not archive terminal key history until a separately witnessed compaction boundary demonstrably preserves permanent denial of retired key components where required by policy.
 
 See [Phase VI operational trust authority](security-authority-phase6.md) for the local service, manual release pin, and remaining witness limits.
+
+The opt-in successor uses a separately operated hybrid Witness. [Phase VII deployment and recovery](security-distributed-trust-phase7.md)

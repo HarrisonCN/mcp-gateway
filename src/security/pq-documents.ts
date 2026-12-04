@@ -34,7 +34,11 @@ export function readPqJson(file: string): unknown {
 }
 
 export function loadHybridKey(file: string, backend: MlDsaBackendPolicy = 'auto'): { privateKey: HybridPrivateKey; publicKey: HybridPublicKey } {
-  const raw = readPqJson(file) as Partial<HybridPrivateKey> | null;
+  return parseHybridPrivateKey(readPqJson(file), backend);
+}
+
+export function parseHybridPrivateKey(value: unknown, backend: MlDsaBackendPolicy) {
+  const raw = value as Partial<HybridPrivateKey> | null;
   let ed;
   try {
     ed = ed25519PrivateKey(raw?.ed25519);
