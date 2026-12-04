@@ -1095,6 +1095,24 @@ trustCommand(executionAdmissionCmd.command('migrate-v2 <config> <v1-database>'))
     } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionAdmissionMigrationRefused' })); process.exitCode = 1; }
   });
 
+trustCommand(executionAdmissionCmd.command('export-v2-segment <database> <reader-profile> <scopes-file> <migration-receipt> <segment> <output>'))
+  .option('--retained-receipt <file>', 'Require this independently retained receipt before export')
+  .action(async (db: string, reader: string, scopesFile: string, migration: string, segment: string, output: string,
+    options: { retainedReceipt?: string }) => {
+    try {
+      if (!/^[1-9][0-9]{0,2}$/.test(segment)) throw new Error('Invalid segment number');
+      const { readExecutionAdmissionInspectionInputs, readRetainedExecutionAdmissionFloor } =
+        await import('./security/execution-admission-service.js');
+      const { exportDetachedAdmissionV2Segment } = await import('./security/execution-admission-v2-archive.js');
+      const { roots, scopes, migrationDigest } = readExecutionAdmissionInspectionInputs(reader, scopesFile);
+      const migrationFloor = readRetainedExecutionAdmissionFloor(migration, roots);
+      const retainedFloor = options.retainedReceipt ? readRetainedExecutionAdmissionFloor(options.retainedReceipt, roots, 2) : undefined;
+      const archive = exportDetachedAdmissionV2Segment({ db, roots, scopes, migrationFloor, retainedFloor,
+        expectedMigrationDigest: migrationDigest }, Number(segment), output);
+      console.log(JSON.stringify({ ok: true, ...archive }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionAdmissionSegmentExportRefused' })); process.exitCode = 1; }
+  });
+
 trustCommand(executionAdmissionCmd.command('retain-v2-floor <database> <reader-profile> <scopes-file> <migration-receipt> <current-receipt> <candidate-receipt> <new-pin>'))
   .action(async (db: string, reader: string, scopes: string, migration: string, current: string, candidate: string, output: string) => {
     try {
@@ -1142,6 +1160,48 @@ trustCommand(executionAdmissionCmd.command('inspect-archive <archive> <reader-pr
       console.log(JSON.stringify(result));
       if (!result.ok) process.exitCode = 1;
     } catch { console.error(JSON.stringify({ ok: false, status: 'ArchiveQualificationUnavailable' })); process.exitCode = 1; }
+  });
+
+const recoveryAnchorCmd = executionAdmissionCmd.command('recovery-anchor')
+  .description('Operate an independently provisioned Admission V2 recovery floor, not dispatch authorization');
+trustCommand(recoveryAnchorCmd.command('init <config>'))
+  .action(async (config: string) => {
+    try {
+      const { initializeExecutionAdmissionRecoveryAnchor } = await import('./security/execution-admission-recovery-anchor.js');
+      console.log(JSON.stringify({ ok: true, floor: initializeExecutionAdmissionRecoveryAnchor(config) }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'AdmissionRecoveryAnchorUnavailable' })); process.exitCode = 1; }
+  });
+trustCommand(recoveryAnchorCmd.command('start <config>'))
+  .action(async (config: string) => {
+    try {
+      const { startExecutionAdmissionRecoveryAnchor } = await import('./security/execution-admission-recovery-anchor.js');
+      const addr = (await startExecutionAdmissionRecoveryAnchor(config)).address();
+      if (!addr || typeof addr === 'string') throw new Error('Invalid recovery anchor listener');
+      console.log(JSON.stringify({ ok: true, host: addr.address, port: addr.port }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'AdmissionRecoveryAnchorUnavailable' })); process.exitCode = 1; }
+  });
+trustCommand(recoveryAnchorCmd.command('head <profile>'))
+  .option('--floor <file>', 'Previously retained independent sequence and digest')
+  .action(async (profile: string, options: { floor?: string }) => {
+    try {
+      const { fetchExecutionAdmissionRecoveryAnchor } = await import('./security/execution-admission-recovery-anchor.js');
+      const { executionAdmissionFloorV2 } = await import('./security/execution-admission.js');
+      const { readBoundedJson } = await import('./security/trusted-input.js');
+      const floor = options.floor ? executionAdmissionFloorV2.parse(readBoundedJson(options.floor, 1024)) : undefined;
+      console.log(JSON.stringify({ ok: true, head: await fetchExecutionAdmissionRecoveryAnchor(profile, floor) }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'AdmissionRecoveryAnchorUnavailable' })); process.exitCode = 1; }
+  });
+trustCommand(recoveryAnchorCmd.command('advance <profile> <floor> <receipts>'))
+  .action(async (profile: string, floorFile: string, receiptsFile: string) => {
+    try {
+      const { advanceExecutionAdmissionRecoveryAnchor } = await import('./security/execution-admission-recovery-anchor.js');
+      const { executionAdmissionFloorV2 } = await import('./security/execution-admission.js');
+      const { readBoundedJson } = await import('./security/trusted-input.js');
+      const floor = executionAdmissionFloorV2.parse(readBoundedJson(floorFile, 1024));
+      const receipts = readBoundedJson(receiptsFile, 64 * 1024);
+      if (!Array.isArray(receipts)) throw new Error('Receipt list required');
+      console.log(JSON.stringify({ ok: true, head: await advanceExecutionAdmissionRecoveryAnchor(profile, floor, receipts) }));
+    } catch { console.error(JSON.stringify({ ok: false, problem: 'AdmissionRecoveryAnchorUnavailable' })); process.exitCode = 1; }
   });
 
 const auditCmd = pqCmd.command('audit').description('Offline post-quantum audit operations');

@@ -1,21 +1,19 @@
-import type { WorkloadExecutionJournal } from '../security/workload-execution-journal.js';
 import { EMPTY_EXECUTION_OBSERVATION, executionOutcome, recordExecutionObservation, type ExecutionObservationEvent } from './execution-observation.js';
 import type { ExecutionScheduler } from './execution-scheduler.js';
 
-type CheckpointSigner = Parameters<WorkloadExecutionJournal['checkpoint']>[0];
-type CheckpointResult = ReturnType<WorkloadExecutionJournal['checkpoint']> | 'error';
 type Outcome = { success: boolean };
-interface SettlementInput<T extends Outcome> {
+type Observation = ReturnType<typeof executionOutcome>;
+interface SettlementInput<T extends Outcome, Intent> {
   scheduler: ExecutionScheduler;
   tenant: string;
   until: number;
   signal: AbortSignal;
   dispatch: (observe: (event: ExecutionObservationEvent) => void) => Promise<T | undefined>;
   evidence?: {
-    journal: WorkloadExecutionJournal;
-    intent: () => ReturnType<WorkloadExecutionJournal['begin']> | undefined;
+    intent: () => Intent | undefined;
+    finish: (intent: Intent, state: Observation['state'], success: boolean, observation: NonNullable<Observation['applicationObservation']> | false) => void;
     persistenceFailed: () => boolean;
-    checkpoint?: { sign: CheckpointSigner; note?: (result: CheckpointResult) => void };
+    checkpoint?: () => void;
   };
 }
 
@@ -24,7 +22,7 @@ interface SettlementInput<T extends Outcome> {
  * or dispatch-permit API. The adapter may call the upstream only after its existing one-shot
  * authorization and durable boundary checks. No transport headers or identity claims enter here.
  */
-export async function settleWorkloadExecution<T extends Outcome>(input: SettlementInput<T>) {
+export async function settleWorkloadExecution<T extends Outcome, Intent>(input: SettlementInput<T, Intent>) {
   let observation = EMPTY_EXECUTION_OBSERVATION;
   const admission = await input.scheduler.run(input.tenant, input.until, input.signal, () => input.dispatch(event => {
     observation = recordExecutionObservation(observation, event);
@@ -35,15 +33,11 @@ export async function settleWorkloadExecution<T extends Outcome>(input: Settleme
   let evidenceUnavailable = evidence?.persistenceFailed() ?? false;
   const intent = evidence?.intent();
   if (evidence && intent) {
-    try { evidence.journal.finish(intent, outcome.state, output?.success === true, outcome.applicationObservation ?? false); }
+    try { evidence.finish(intent, outcome.state, output?.success === true, outcome.applicationObservation ?? false); }
     catch { evidenceUnavailable = true; }
     if (!evidenceUnavailable && evidence.checkpoint) {
       // Checkpointing is distinct from durable outcome recording. A signer failure leaves the recorded tail unsigned.
-      try {
-        const result = evidence.journal.checkpoint(evidence.checkpoint.sign);
-        evidence.checkpoint.note?.(result);
-      }
-      catch { evidence.checkpoint.note?.('error'); }
+      evidence.checkpoint();
     }
   }
   return { admission, output, outcome, observation, evidenceUnavailable };

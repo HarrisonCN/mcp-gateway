@@ -508,9 +508,14 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
       const settled = await settleWorkloadExecution({
         scheduler, tenant: binding.tenant, until, signal: controller.signal,
         evidence: journal ? {
-          journal, intent: () => intent, persistenceFailed: () => evidenceUnavailable,
-          checkpoint: trust.workloadAuditConfigured ? {
-            sign: head => trust.signWorkloadCheckpoint(head), note: state => ctx.noteWorkloadSigning?.(state),
+          intent: () => intent, persistenceFailed: () => evidenceUnavailable,
+          finish: (handle, state, success, observation) => { journal.finish(handle, state, success, observation); },
+          checkpoint: trust.workloadAuditConfigured ? () => {
+            try {
+              const result = journal.checkpoint(head => trust.signWorkloadCheckpoint(head));
+              ctx.noteWorkloadSigning?.(result);
+            }
+            catch { ctx.noteWorkloadSigning?.('error'); }
           } : undefined,
         } : undefined,
         dispatch: observe => invokeApiUpstream(cfg, challenge.operation, params, network.fetch, (registered, encoded) => {
