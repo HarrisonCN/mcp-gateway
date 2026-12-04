@@ -75,36 +75,45 @@ export async function listenLocal(server: Server, port: number) {
   return server;
 }
 /** Dedicated endpoint certificate trust, hostname verification, no redirects and an absolute elapsed deadline. */
-export function trustRequest(ep: LocalEndpoint, path: string, max: number, body?: unknown, expectedStatus = 200): Promise<unknown> {
+export function bindTrustRequest(ep: LocalEndpoint) {
   const token = protectedText(ep.tokenFile, 128, true).trimEnd();
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('Invalid service credential');
-  const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
-  if (data && data.length > max) throw new Error('Oversized service request');
   const cert = new X509Certificate(protectedText(ep.caFile, 16384, false));
-  return new Promise((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', port: ep.port, path, method: data ? 'POST' : 'GET',
-      ca: cert.toString(), checkServerIdentity: (host, peer) => checkServerIdentity(host, peer) ??
-        (peer.raw.equals(cert.raw) ? undefined : new Error('Trust endpoint certificate pin mismatch')), rejectUnauthorized: true, minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3',
-      agent: false, signal: AbortSignal.timeout(4500), maxHeaderSize: 4096,
-      headers: { authorization: 'Bearer ' + token, connection: 'close',
-        ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}) },
-    }, res => {
-      res.once('error', reject);
-      if (res.statusCode !== expectedStatus || res.headers['content-type'] !== 'application/json') {
-        res.destroy(); return reject(new Error('Trust endpoint refused request'));
-      }
-      const parts: Buffer[] = [];
-      let size = 0;
-      res.on('data', (b: Buffer) => {
-        size += b.length;
-        if (size > max) { res.destroy(); reject(new Error('Oversized trust response')); } else parts.push(b);
+  const port = ep.port;
+  const call = (path: string, max: number, body?: unknown, expectedStatus = 200): Promise<unknown> => {
+    const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+    if (data && data.length > max) throw new Error('Oversized service request');
+    return new Promise((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path, method: data ? 'POST' : 'GET',
+        ca: cert.toString(), checkServerIdentity: (host, peer) => checkServerIdentity(host, peer) ??
+          (peer.raw.equals(cert.raw) ? undefined : new Error('Trust endpoint certificate pin mismatch')), rejectUnauthorized: true, minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3',
+        agent: false, signal: AbortSignal.timeout(4500), maxHeaderSize: 4096,
+        headers: { authorization: 'Bearer ' + token, connection: 'close',
+          ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}) },
+      }, res => {
+        res.once('error', reject);
+        if (res.statusCode !== expectedStatus || res.headers['content-type'] !== 'application/json') {
+          res.destroy(); return reject(new Error('Trust endpoint refused request'));
+        }
+        const parts: Buffer[] = [];
+        let size = 0;
+        res.on('data', (b: Buffer) => {
+          size += b.length;
+          if (size > max) { res.destroy(); reject(new Error('Oversized trust response')); } else parts.push(b);
+        });
+        res.on('end', () => {
+          try { resolve(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)))); }
+          catch { reject(new Error('Invalid trust response')); }
+        });
       });
-      res.on('end', () => {
-        try { resolve(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)))); }
-        catch { reject(new Error('Invalid trust response')); }
-      });
+      req.once('error', reject);
+      req.end(data);
     });
-    req.once('error', reject);
-    req.end(data);
-  });
+  };
+  return Object.freeze({ port, get certificateFingerprint() { return cert.fingerprint256; },
+    get credentialDigest() { return createHash('sha256').update(token).digest('hex'); }, call });
+}
+
+export function trustRequest(ep: LocalEndpoint, path: string, max: number, body?: unknown, expectedStatus = 200): Promise<unknown> {
+  return bindTrustRequest(ep).call(path, max, body, expectedStatus);
 }

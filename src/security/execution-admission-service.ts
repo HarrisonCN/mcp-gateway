@@ -14,12 +14,15 @@ import {
   executionAdmissionReceiptDigest, verifyExecutionAdmissionReceipt, verifyExecutionAdmissionResponse, type ExecutionAdmissionClaim, type ExecutionAdmissionFloor, type ExecutionAdmissionLookup,
   type ExecutionAdmissionReceipt, type ExecutionAdmissionResult, type ExecutionAdmissionRoots,
 } from './execution-admission.js';
+import type { bindExecutionAdmissionRecoveryAnchor } from './execution-admission-recovery-anchor.js';
 import { migrateExecutionAdmissionV2, openExecutionAdmissionV2, retainExecutionAdmissionV2Floor } from './execution-admission-v2.js';
 
 const config = z.object({
   port: servicePort, tls: serviceTls, db: trustPath, signingKeyFile: trustPath,
   witnessId: trustId, stream: z.uuidv4(), witnessKeyDigest: digestHex,
-  v2: z.object({ migrationReceiptFile: trustPath, migrationDigest: digestHex.optional() }).strict().optional(),
+  v2: z.object({ migrationReceiptFile: trustPath, migrationDigest: digestHex.optional(),
+    recoveryAnchor: z.object({ readerProfile: trustPath, submitProfile: trustPath }).strict().optional(),
+  }).strict().optional(),
   scopes: z.array(executionAdmissionScope).min(1).max(64), retainedReceiptFile: trustPath.optional(), claimTokenSha256: digestHex, readTokenSha256: digestHex,
 }).strict();
 function requests(format: 1 | 2) {
@@ -49,18 +52,48 @@ export function initExecutionAdmissionService(file: string) {
 }
 
 export function migrateExecutionAdmissionService(file: string, v1: string) {
-  const { v2, privateKey } = setup(file);
-  if (!v2 || v2.expectedMigrationDigest) throw new Error('V2 migration requires a staging configuration');
+  const { c, v2, privateKey } = setup(file);
+  if (!v2 || v2.expectedMigrationDigest || c.v2?.recoveryAnchor) throw new Error('V2 migration requires a staging configuration');
   return migrateExecutionAdmissionV2(v2, v1, privateKey);
 }
 
 export async function startExecutionAdmissionService(file: string) {
   const { c, privateKey, store, v2 } = setup(file);
-  const format = v2 ? 2 : 1, schemas = requests(format);
+  const format = v2 ? 2 : 1, schemas = requests(format), tls = tlsOptions(c.tls);
   const segmentStore = v2 ? openExecutionAdmissionV2(v2, privateKey) : undefined;
   if (!segmentStore) inspectExecutionAdmission(store);
+  const anchorPolicy = c.v2?.recoveryAnchor;
+  let anchor: ReturnType<typeof bindExecutionAdmissionRecoveryAnchor> | undefined;
+  let retainedAnchor: ExecutionAdmissionFloor | undefined;
+  let anchoring = false;
+  function floorMatches(a: ExecutionAdmissionFloor, b: ExecutionAdmissionFloor) {
+    return a.sequence === b.sequence && a.digest === b.digest;
+  }
+  async function synchronizeAnchor(maxBatches: number): Promise<ExecutionAdmissionFloor> {
+    if (!anchor || !segmentStore) throw new Error('Admission recovery anchor unavailable');
+    let witnessed: ExecutionAdmissionFloor = (await anchor.head(retainedAnchor)).payload.floor;
+    let local = segmentStore.recoveryHistory(witnessed, anchor.batchLimit);
+    retainedAnchor = witnessed;
+    for (let i = 0; local.receipts.length && i < maxBatches; i++) {
+      const confirmed: ExecutionAdmissionFloor = (await anchor.advance(witnessed, local.receipts)).payload.floor;
+      local = segmentStore.recoveryHistory(confirmed, anchor.batchLimit);
+      retainedAnchor = witnessed = confirmed;
+    }
+    if (!floorMatches(local.head, witnessed)) throw new Error('Bounded admission catch-up incomplete');
+    return witnessed;
+  }
+  if (anchorPolicy) {
+    try {
+      if (!segmentStore || !v2?.expectedMigrationDigest) throw new Error('Recovery anchor requires a pinned V2 migration');
+      const { bindExecutionAdmissionRecoveryAnchor } = await import('./execution-admission-recovery-anchor.js');
+      anchor = bindExecutionAdmissionRecoveryAnchor(anchorPolicy.readerProfile, anchorPolicy.submitProfile,
+        { ...v2, expectedMigrationDigest: v2.expectedMigrationDigest }, c.port);
+      segmentStore.recoveryHistory(anchor.genesis, 1); // require the exact independently provisioned V2 genesis
+      await synchronizeAnchor(2); // bounded backlog only; stale or mismatching local history never starts
+    } catch (error) { segmentStore?.close(); throw error; }
+  }
   let window = performance.now(), reads = 0, claims = 0;
-  const server = createServer({ ...serverLimits, ...tlsOptions(c.tls) }, async (req, res) => {
+  const server = createServer({ ...serverLimits, ...tls }, async (req, res) => {
     try {
       if (req.method === 'GET' && req.url === '/healthz') return trustResponse(res, 200, { ok: true });
       const claim = req.method === 'POST' && req.url === '/v' + format + '/claim';
@@ -73,10 +106,39 @@ export async function startExecutionAdmissionService(file: string) {
       if (!parsed.success) throw new TrustHttpError(400, 'InvalidInput');
       if (res.destroyed || req.socket.destroyed) return;
       const { nonce, floor, input } = parsed.data;
+      if (claim && anchor && segmentStore) {
+        // Do not queue waiting claims while performing network/SQLite operations. Anchor progress may catch
+        // up durable historical claims, but can never convert them into a new authorization.
+        if (anchoring) throw new TrustHttpError(429, 'Busy');
+        anchoring = true;
+        try {
+          const historical = segmentStore.decide(input, floor, true, false);
+          if (historical.disposition === 'historical') {
+            return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, historical, nonce, 'claim',
+              input, floor, format, v2?.expectedMigrationDigest));
+          }
+          const priorAnchor = await synchronizeAnchor(1);
+          if (res.destroyed || req.socket.destroyed) return;
+          const decision = segmentStore.decide(input, floor, true);
+          if (decision.disposition !== 'new' || !decision.receipt) throw new Error('Serialized admission did not create an exact receipt');
+          const expected = { sequence: decision.receipt.payload.sequence, digest: executionAdmissionReceiptDigest(decision.receipt) };
+          // The local commit already consumed the opportunity to authorize. Any error or ambiguous response
+          // below permanently denies activation for this operation. Retrying returns historical only.
+          const confirmation = (await anchor.advance(priorAnchor, [decision.receipt])).payload;
+          if (confirmation.disposition !== 'advanced' || !floorMatches(confirmation.floor, expected)) {
+            throw new Error('Independent anchor did not acknowledge the exact new receipt');
+          }
+          const local = segmentStore.recoveryHistory(expected, 1);
+          if (!floorMatches(local.head, expected)) throw new Error('Local admission head changed during anchoring');
+          retainedAnchor = confirmation.floor;
+          if (res.destroyed || req.socket.destroyed) return;
+          return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, decision, nonce, 'claim', input,
+            floor, format, v2?.expectedMigrationDigest));
+        } finally { anchoring = false; }
+      }
       const decision = segmentStore ? segmentStore.decide(input, floor, claim)
         : executionAdmissionTransaction(store, input, floor, claim ? privateKey : undefined);
-      // The ephemeral activation is signed after the durable commit, then emitted only on this response.
-      // Loss of the response does not return dispatch eligibility to a later retry.
+      // Ephemeral activation is emitted only after the required durable boundaries.
       return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, decision, nonce, claim ? 'claim' : 'lookup', input, floor, format, v2?.expectedMigrationDigest));
     } catch (error) {
       if (!res.headersSent && !res.destroyed) trustResponse(res, error instanceof TrustHttpError ? error.status : error instanceof ExecutionAdmissionConflict ? 409 : 503,

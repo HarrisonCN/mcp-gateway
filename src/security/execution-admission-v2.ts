@@ -246,15 +246,30 @@ export function openExecutionAdmissionV2(input: V2Store, key: HybridPrivateKey) 
     db.exec('COMMIT');
   } catch (error) { db.close(); throw error; }
   let failed = false;
+  function checkStore() {
+    if (failed) throw new Error('Admission V2 requires recovery');
+    try { checkIdentity(); } catch (error) { failed = true; throw error; }
+  }
   return {
     close() { db.close(); },
     status() {
       return { format: 2, sequence: state.entries.length, sealedSegments: state.sealed, manifestHead: state.manifestHead,
         retainedSequence: cfg.retainedFloor?.sequence ?? floor.sequence, migrationDigest: state.migrationDigest, faulted: failed };
     },
-    decide(q: ExecutionAdmissionClaim | ExecutionAdmissionLookup, prior?: ExecutionAdmissionFloor, write = false): ExecutionAdmissionDecision {
-      if (failed) throw new Error('Admission V2 requires recovery');
-      try { checkIdentity(); } catch (error) { failed = true; throw error; }
+    /** Bounded public receipts following an independently authenticated floor, from the verified local history. */
+    recoveryHistory(prior: ExecutionAdmissionFloor, limit: number) {
+      checkStore();
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 8 || prior.sequence <= floor.sequence) {
+        throw new Error('Invalid bounded V2 recovery request');
+      }
+      requireFloor(state, prior);
+      const head = state.entries.at(-1)!;
+      return { head: { sequence: head.receipt.payload.sequence, digest: head.digest },
+        receipts: state.entries.slice(prior.sequence, prior.sequence + limit).map(entry => structuredClone(entry.receipt)) };
+    },
+    decide(q: ExecutionAdmissionClaim | ExecutionAdmissionLookup, prior?: ExecutionAdmissionFloor, write = false,
+      allowNew = true): ExecutionAdmissionDecision {
+      checkStore();
       const claim = write ? executionAdmissionClaim.parse(q) : undefined;
       const request = claim ?? executionAdmissionLookup.parse(q);
       if (!admissionScopeAllowed(cfg, request)) throw new ExecutionAdmissionConflict('Admission scope refused');
@@ -267,7 +282,7 @@ export function openExecutionAdmissionV2(input: V2Store, key: HybridPrivateKey) 
         }
         return { receipt: structuredClone(old), disposition: 'historical' };
       }
-      if (!claim) return { receipt: null, disposition: 'unknown' };
+      if (!claim || !allowNew) return { receipt: null, disposition: 'unknown' };
       const offset = state.entries.length - floor.sequence;
       if (offset >= MAX_SEGMENTS * ADMISSION_SEGMENT_CAPACITY || state.entries.length >= MAX_V2_ADMISSIONS) {
         throw new Error('Admission V2 history capacity reached');
