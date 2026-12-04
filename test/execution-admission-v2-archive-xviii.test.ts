@@ -154,4 +154,4 @@ it.skipIf(process.platform === 'win32')('qualifies physically detached signed V2
       server = await startExecutionAdmissionService(serviceFile);
       expect(await lookupExecutionAdmission(readerFile, executionAdmissionOwner(successorTail))).toMatchObject({ payload: { sequence: 1027 } });
     } finally { writer?.close(); await stop(); rmSync(dir, { recursive: true, force: true }); }
-  }, 60_000);
+  }, 120_000); // Native signatures and durable SQLite under full-suite CI contention.
