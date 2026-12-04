@@ -1,7 +1,7 @@
 /** Local execution evidence for the witnessed workload route, not a witnessed audit ledger. */
 import { checkpointDigest, type CheckpointV2 } from './audit-checkpoints.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { lstatSync, statfsSync } from 'node:fs';
 import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
 import type { ExecutionWitnessReceipt } from './execution-witness.js';
 import { hash } from './witness-v2.js';
@@ -45,7 +45,13 @@ const v1 = [...legacy, table('workload_stream', META), table('workload_entry', E
   autoIndex('workload_entry', 1)];
 const v2 = [...v1, table('workload_admission', ADMISSIONS), autoIndex('workload_admission', 1), autoIndex('workload_admission', 2)];
 const ANCHOR = 'CREATE TABLE workload_audit_anchor (id INTEGER PRIMARY KEY CHECK(id=1), receipt TEXT NOT NULL CHECK(length(receipt) <= 8192)) STRICT';
-const currentDefs = [...v2, table('workload_audit_anchor', ANCHOR)];
+const v3 = [...v2, table('workload_audit_anchor', ANCHOR)];
+const ADMISSION_FLOOR = 'CREATE TABLE workload_admission_floor (id INTEGER PRIMARY KEY CHECK(id=1), sequence INTEGER NOT NULL CHECK(sequence>0), digest TEXT NOT NULL CHECK(length(digest)=64)) STRICT';
+const currentDefs = [...v3, table('workload_admission_floor', ADMISSION_FLOOR)];
+export type WorkloadAdmissionFloor = Readonly<{ sequence: number; digest: string }>;
+function validAdmissionFloor(floor: WorkloadAdmissionFloor) {
+  return Number.isSafeInteger(floor.sequence) && floor.sequence > 0 && /^[a-f0-9]{64}$/.test(floor.digest);
+}
 export type WorkloadAuditReservation = {
   receiptSequence: number; receiptDigest: string; maxUnanchoredEvents: number; maxUnanchoredAgeMs: number; maxUnsignedEvents: number; maxUnsignedAgeMs: number;
 };
@@ -71,7 +77,7 @@ export class WorkloadExecutionJournal {
   // Configuration generation numbers restart with the process; this ID limits their scope.
   private readonly instance = randomUUID();
   readonly stream: string;
-  private readonly schemaVersion: 1 | 2 | 3;
+  private readonly schemaVersion: 1 | 2 | 3 | 4;
 
   constructor(path: string, existingOnly = false, expectedStream?: string) {
     const create = lstatSync(path, { throwIfNoEntry: false }) === undefined;
@@ -90,7 +96,9 @@ export class WorkloadExecutionJournal {
       }
       if (!existingOnly && this.matches(db, v1)) db.exec(ADMISSIONS);
       if (!existingOnly && this.matches(db, v2)) db.exec(ANCHOR);
-      this.schemaVersion = existingOnly && this.matches(db, v1) ? 1 : existingOnly && this.matches(db, v2) ? 2 : 3;
+      if (!existingOnly && this.matches(db, v3)) db.exec(ADMISSION_FLOOR);
+      this.schemaVersion = existingOnly && this.matches(db, v1) ? 1 : existingOnly && this.matches(db, v2) ? 2 :
+        existingOnly && this.matches(db, v3) ? 3 : 4;
       this.checkSchema(db);
       this.stream = executionUuid.parse(db.prepare('SELECT stream FROM workload_stream WHERE id = 1').all()[0]?.stream);
       if (expectedStream && this.stream !== expectedStream) throw new Error('Workload evidence does not match the pinned stream');
@@ -132,7 +140,7 @@ export class WorkloadExecutionJournal {
   }
 
   private checkSchema(db: SqliteDatabase) {
-    if (!this.matches(db, this.schemaVersion === 1 ? v1 : this.schemaVersion === 2 ? v2 : currentDefs)) throw new Error('Unexpected workload evidence schema');
+    if (!this.matches(db, this.schemaVersion === 1 ? v1 : this.schemaVersion === 2 ? v2 : this.schemaVersion === 3 ? v3 : currentDefs)) throw new Error('Unexpected workload evidence schema');
   }
 
   private inspect<T>(fn: (db: SqliteDatabase) => T, write = false): T {
@@ -199,8 +207,8 @@ export class WorkloadExecutionJournal {
     this.inspect(db => this.append(db, { format: 1, type: 'dispatch-boundary', executionId: handle.executionId }), true);
   }
 
-  finish(handle: Handle, state: TerminalState, success = false, applicationFailure = false): void {
-    if ((success || applicationFailure) && (state !== 'upstream-response-observed' || (success && applicationFailure))) {
+  finish(handle: Handle, state: TerminalState, success = false, application: boolean | 'failure' | 'partial' | 'invalid' = false): void {
+    if ((success || application) && (state !== 'upstream-response-observed' || (success && application))) {
       throw new Error('Invalid observed application outcome');
     }
     this.inspect(db => {
@@ -209,7 +217,8 @@ export class WorkloadExecutionJournal {
         .run(legacy, Date.now(), handle.legacyId, this.instance).changes;
       if (Number(n) !== 1) throw new Error('Cannot record workload outcome');
       const event = { type: 'outcome' as const, executionId: handle.executionId, state, success };
-      this.append(db, applicationFailure ? { ...event, format: 2, application: 'failure' } : { ...event, format: 1 });
+      this.append(db, application === 'partial' || application === 'invalid' ? { ...event, format: 3, application } :
+        application ? { ...event, format: 2, application: 'failure' } : { ...event, format: 1 });
     }, true);
   }
 
@@ -235,6 +244,7 @@ export class WorkloadExecutionJournal {
     return { executionId: id, stream: this.stream, state, dispatch: state === 'not-dispatched' ? 'not-dispatched' : boundary ? 'boundary-recorded' : 'no-boundary-recorded',
       transport: state === 'upstream-response-observed' ? 'http-response-observed' : state === 'not-dispatched' ? 'not-attempted' : 'unknown',
       application: finished?.success ? 'success-observed' : finished?.format === 2 ? 'failure-observed' :
+        finished?.format === 3 ? (finished.application === 'partial' ? 'partial-observed' : 'invalid-response-observed') :
         state === 'not-dispatched' ? 'not-attempted' : 'unknown',
       evidence: finished ? 'recorded' : 'incomplete', signature: last && Number(signed?.sequence ?? 0) >= last.sequence ?
         'checkpoint-recorded-not-verified' : 'not-checkpointed', witness: 'not-verified', retryable: false };
@@ -261,7 +271,7 @@ export class WorkloadExecutionJournal {
   }
 
   private receipt(db: SqliteDatabase): ExecutionWitnessReceipt | undefined {
-    if (this.schemaVersion !== 3) return undefined;
+    if (this.schemaVersion < 3) return undefined;
     const row = db.prepare('SELECT receipt FROM workload_audit_anchor WHERE id=1').all()[0];
     return row ? JSON.parse(String(row.receipt)) as ExecutionWitnessReceipt : undefined;
   }
@@ -306,6 +316,39 @@ export class WorkloadExecutionJournal {
     this.inspect(db => this.reserveAuditTail(db, budget, false));
   }
 
+  private admissionFloorIn(db: SqliteDatabase): WorkloadAdmissionFloor | undefined {
+    if (this.schemaVersion !== 4) return undefined;
+    const row = db.prepare('SELECT sequence, digest FROM workload_admission_floor WHERE id=1').all()[0];
+    if (!row) return undefined;
+    const floor = { sequence: Number(row.sequence), digest: String(row.digest) };
+    if (!validAdmissionFloor(floor)) throw new Error('Invalid independent admission floor');
+    return floor;
+  }
+
+  admissionFloor() { return this.inspect(db => this.admissionFloorIn(db)); }
+
+  /** Only a freshly authenticated independent decision may advance the retained floor. */
+  installAdmissionFloor(next: WorkloadAdmissionFloor, previous: WorkloadAdmissionFloor | undefined) {
+    this.inspect(db => {
+      const current = this.admissionFloorIn(db);
+      if (!validAdmissionFloor(next) || current?.sequence !== previous?.sequence || current?.digest !== previous?.digest ||
+        (current && next.sequence <= current.sequence)) throw new Error('Independent admission floor changed or regressed');
+      db.prepare('INSERT INTO workload_admission_floor VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET sequence=excluded.sequence, digest=excluded.digest')
+        .run(next.sequence, next.digest);
+    }, true);
+  }
+
+  /** Conservative headroom check, not a reservation against filesystem/disk failures or other writers. */
+  checkAdmissionCapacity() {
+    this.inspect(db => {
+      const fs = statfsSync(this.path, { bigint: true });
+      const pageSize = Number(db.prepare('PRAGMA page_size').all()[0]?.page_size);
+      const pages = Number(db.prepare('PRAGMA page_count').all()[0]?.page_count);
+      if (!Number.isSafeInteger(pages * pageSize) || (pages + 256) * pageSize > MAX_BYTES ||
+          fs.bavail * fs.bsize < BigInt(2 * MAX_BYTES)) throw new WorkloadAuditAdmissionRefused('Physical audit storage headroom exhausted');
+    });
+  }
+
   auditState() {
     return this.inspect(db => {
       const receipt = this.receipt(db);
@@ -335,26 +378,27 @@ export class WorkloadExecutionJournal {
 
   checkpoint(sign: (head: { stream: string; sequence: number; digest: string; previous: string | null }) => CheckpointV2 | undefined,
     maxUnsignedAgeMs?: number) {
-    this.inspect(db => {
+    return this.inspect(db => {
       const row = db.prepare('SELECT sequence, digest FROM workload_entry ORDER BY sequence DESC LIMIT 1').all()[0];
-      if (!row) return;
+      if (!row) return 'not-due' as const;
       const previous = db.prepare('SELECT sequence, checkpoint FROM workload_checkpoint ORDER BY sequence DESC LIMIT 1').all()[0];
       const sequence = Number(row.sequence);
       if (previous) {
         const signed = Number(previous.sequence);
-        if (sequence <= signed) return;
+        if (sequence <= signed) return 'not-due' as const;
         if (sequence - signed < 128) {
           const first = maxUnsignedAgeMs === undefined ? undefined : this.oldestAfter(db, signed);
-          if (first === undefined || Date.now() - first < (maxUnsignedAgeMs ?? Infinity)) return;
+          if (first === undefined || Date.now() - first < (maxUnsignedAgeMs ?? Infinity)) return 'not-due' as const;
         }
       }
       const count = Number(db.prepare('SELECT COUNT(*) AS n FROM workload_checkpoint').all()[0]?.n ?? 0);
-      if (count >= 256) return;
+      if (count >= 256) return 'capacity-exhausted' as const;
       const digest = String(row.digest);
       const checkpoint = sign({ stream: this.stream, sequence, digest,
         previous: previous ? checkpointDigest(JSON.parse(String(previous.checkpoint))) : null });
-      if (!checkpoint) return;
+      if (!checkpoint) return 'signer-ineligible' as const;
       db.prepare('INSERT INTO workload_checkpoint VALUES (?, ?)').run(sequence, JSON.stringify(checkpoint));
+      return 'recorded' as const;
     }, true);
   }
 
@@ -363,6 +407,7 @@ export class WorkloadExecutionJournal {
       const checkpoints = db.prepare('SELECT checkpoint FROM workload_checkpoint ORDER BY sequence LIMIT 257').all()
         .map(row => JSON.parse(String(row.checkpoint)) as CheckpointV2);
       const verification = verifyExecutionEntries(entries, this.stream, checkpoints);
+    this.admissionFloorIn(db);
       const expected = new Map(entries.flatMap(({ payload: p }) => p.type === 'intent' && p.format === 2 ?
       [[p.correlation.key, { id: p.executionId, request: p.correlation.request }] as const] : []));
     const actual = this.schemaVersion === 1 ? [] : db.prepare('SELECT operation_key, execution_id, request_digest FROM workload_admission LIMIT ?').all(MAX_EXECUTIONS + 1);

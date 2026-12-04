@@ -1,7 +1,9 @@
+import { appendFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 
 // This isolated fixture supports one persisted, named GraphQL operation and no other documents.
-const document = 'query Stock($resource: InventoryResource!) { stock(resource: $resource) { sku available } }';
+const sideEffectFile = process.env.XV_TEST_EFFECTS_FILE;
+const document = (sideEffectFile ? 'mutation' : 'query') + ' Stock($resource: InventoryResource!) { stock(resource: $resource) { sku available } }';
 let hold = false, disconnectNext = false, failNext = false;
 const waiting = new Set();
 process.on('message', message => {
@@ -30,6 +32,7 @@ const server = createServer(async (req, res) => {
     if (body.operationName !== 'Stock' || body.query !== document) throw new Error('unknown document');
     const stock = body.variables?.resource;
     if (stock?.catalog !== 'private' || stock?.item?.sku !== 'demo') throw new Error('unknown resource');
+    if (sideEffectFile) appendFileSync(sideEffectFile, 'stock-mutated\n');
     process.send?.({ received: true });
     if (failNext) { failNext = false; return res.end(JSON.stringify({ errors: [{ message: 'application rejected' }] })); }
     if (disconnectNext) { disconnectNext = false; req.socket.destroy(); return; }

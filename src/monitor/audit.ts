@@ -78,7 +78,7 @@ export interface SqliteDatabase {
   prepare(sql: string): SqliteStatement;
   close(): void;
 }
-export type SqliteModule = { DatabaseSync: new (path: string) => SqliteDatabase };
+export type SqliteModule = { DatabaseSync: new (path: string, options?: { readOnly?: boolean }) => SqliteDatabase };
 
 export function loadSqlite(): SqliteModule | undefined {
   try {

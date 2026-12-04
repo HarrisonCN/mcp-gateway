@@ -5,11 +5,12 @@ import { hash } from '../security/witness-v2.js';
 import { ExecutionScheduler } from '../runtime/execution-scheduler.js';
 import { challengeInput, statusArguments, statusChallengeInput, workloadArgumentsDigest, workloadCall, workloadOperationRequest, WorkloadProofs } from '../security/workload-proof.js';
 import { WorkloadAuditAdmissionRefused, workloadOperationKey, type WorkloadExecutionJournal } from '../security/workload-execution-journal.js';
+import { executionAdmissionReceiptDigest } from '../security/execution-admission.js';
 import type { WorkloadBinding } from '../security/runtime-trust.js';
 import type { FeatureContext } from '../gateway/features.js';
 import type { Router } from 'express';
 import { dispatchRefusal, executionContext, executionPermit, type ExecutionContext } from '../runtime/execution.js';
-import { readBoundedJson, ResponseTooLarge } from '../transport/bounded-json.js';
+import { parseSignedJson, readBoundedJson, ResponseBodyUnavailable, ResponseTooLarge } from '../transport/bounded-json.js';
 /**
  * GraphQL / gRPC upstreams (6.1): expose GraphQL operations and gRPC methods as tools, without an MCP server.
  *
@@ -102,6 +103,7 @@ const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 type Registered = { upstream: Upstream; operation: string; url: string; protocol: 'connect' | 'graphql';
   encode: (args: Record<string, unknown>) => unknown; service?: string; rpc?: string; documentDigest?: string };
 type Gate = (operation: Registered, serialized: string) => string | undefined;
+type PreDispatch = (operation: Registered, serialized: string) => Promise<string | undefined>;
 const registryByConfig = new WeakMap<GatewayConfig, ReadonlyMap<string, Registered>>();
 
 /** The operator's normalized config owns registration. No request URLs or documents are registered. */
@@ -139,8 +141,100 @@ export async function callApiUpstream(cfg: GatewayConfig, tool: string, args: Re
   return invokeApiUpstream(cfg, tool, args, fetchImpl);
 }
 
+type UpstreamObservation = 'attempted' | 'response-observed' | 'application-failure' | 'application-partial' | 'protocol-invalid';
+type CallFailure = (code: string, message: string, details?: unknown) => CallOutcome;
+const jsonObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const onlyFields = (value: Record<string, unknown>, names: readonly string[]) => Object.keys(value).every(key => names.includes(key));
+const integerAtLeast = (value: unknown, min: number) => typeof value === 'number' && Number.isSafeInteger(value) && value >= min;
+const jsonMedia = /^(application\/(?:json|graphql-response\+json))(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?$/i;
+
+// Connect unary response status/codec rules, not a generic HTTP-to-business-outcome mapping.
+const CONNECT_ERROR_STATUS = new Map([
+  ['canceled', 499], ['unknown', 500], ['invalid_argument', 400], ['deadline_exceeded', 504],
+  ['not_found', 404], ['already_exists', 409], ['permission_denied', 403], ['resource_exhausted', 429],
+  ['failed_precondition', 400], ['aborted', 409], ['out_of_range', 400], ['unimplemented', 501],
+  ['internal', 500], ['unavailable', 503], ['data_loss', 500], ['unauthenticated', 401],
+]);
+function connectError(value: Record<string, unknown>): number | undefined {
+  if (!onlyFields(value, ['code', 'message', 'details']) || typeof value.code !== 'string' ||
+      (Object.hasOwn(value, 'message') && typeof value.message !== 'string') ||
+      (Object.hasOwn(value, 'details') && (!Array.isArray(value.details) || !value.details.every(jsonObject)))) return undefined;
+  return CONNECT_ERROR_STATUS.get(value.code);
+}
+function graphQLError(value: unknown): boolean {
+  if (!jsonObject(value) || typeof value.message !== 'string' || value.message.length === 0 ||
+      !onlyFields(value, ['message', 'locations', 'path', 'extensions'])) return false;
+  return (!Object.hasOwn(value, 'locations') || (Array.isArray(value.locations) && value.locations.every(location =>
+    jsonObject(location) && onlyFields(location, ['line', 'column']) && integerAtLeast(location.line, 1) && integerAtLeast(location.column, 1)))) &&
+    (!Object.hasOwn(value, 'path') || (Array.isArray(value.path) && value.path.every(part => typeof part === 'string' || integerAtLeast(part, 0)))) &&
+    (!Object.hasOwn(value, 'extensions') || jsonObject(value.extensions));
+}
+
+async function parseWitnessedUpstreamResponse(
+  res: Response, protocol: Registered['protocol'], fail: CallFailure, success: (value: unknown) => CallOutcome,
+  observe: (state: UpstreamObservation) => void,
+): Promise<CallOutcome> {
+  const unknownHttp = () => fail('http_' + res.status, 'Upstream HTTP status did not establish an application outcome');
+  const invalid = (code = 'invalid_response') => {
+    observe('protocol-invalid');
+    return fail(code, 'Upstream response did not match the witnessed response protocol');
+  };
+  const media = jsonMedia.exec(res.headers.get('content-type')?.trim() ?? '')?.[1]?.toLowerCase();
+  if (!media || (protocol === 'connect' && media !== 'application/json')) {
+    await res.body?.cancel().catch(() => undefined);
+    return invalid();
+  }
+  // With the legacy GraphQL JSON media type, non-200 may be an intermediary, not a GraphQL response.
+  if (protocol === 'graphql' && media === 'application/json' && res.status !== 200) {
+    await res.body?.cancel().catch(() => undefined);
+    return res.ok ? invalid() : unknownHttp();
+  }
+  if (protocol === 'connect' && res.status !== 200 && !res.body) return res.ok ? invalid() : unknownHttp();
+  let body: unknown;
+  try { body = await readBoundedJson(res, MAX_RESPONSE_BYTES, parseSignedJson); }
+  catch (error) {
+    if (error instanceof ResponseBodyUnavailable) return fail('response_body_unavailable', 'Upstream response body was interrupted');
+    return invalid(error instanceof ResponseTooLarge ? 'response_too_large' : 'invalid_response');
+  }
+  if (!jsonObject(body)) return invalid();
+
+  if (protocol === 'connect') {
+    const status = connectError(body);
+    if (res.status === 200) {
+      // An error-shaped envelope does not become a successful business payload simply because the status is 200.
+      const errorShaped = Object.hasOwn(body, 'code') && (onlyFields(body, ['code', 'message', 'details']) ||
+        (typeof body.code === 'string' && CONNECT_ERROR_STATUS.has(body.code) &&
+          (Object.hasOwn(body, 'message') || Object.hasOwn(body, 'details'))));
+      return errorShaped ? invalid() : success(body);
+    }
+    if (res.ok) return invalid();
+    if (status === undefined) return unknownHttp();
+    if (res.status !== status) return invalid();
+    observe('application-failure');
+    return fail('connect_error', 'Upstream returned a Connect application error');
+  }
+
+  if (!onlyFields(body, ['data', 'errors', 'extensions']) ||
+      (Object.hasOwn(body, 'extensions') && !jsonObject(body.extensions))) return invalid();
+  const data = Object.hasOwn(body, 'data') ? body.data : undefined;
+  if (data !== undefined && data !== null && !jsonObject(data)) return invalid();
+  if (Object.hasOwn(body, 'errors')) {
+    if (!Array.isArray(body.errors) || body.errors.length === 0 || !body.errors.every(graphQLError)) return invalid();
+    if (jsonObject(data)) {
+      if (!res.ok) return invalid();
+      observe('application-partial');
+      return fail('graphql_partial', 'Upstream returned a partial GraphQL result');
+    }
+    observe('application-failure');
+    return fail('graphql', 'Upstream returned a GraphQL application error');
+  }
+  // A null or missing data envelope without errors cannot establish successful execution.
+  return res.ok && jsonObject(data) ? success(data) : invalid();
+}
+
 async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<string, unknown>, fetchImpl: typeof fetch,
-  authorizeDispatch?: Gate, cancellation?: AbortSignal, observe?: (state: 'attempted' | 'response-observed' | 'application-failure') => void): Promise<CallOutcome | undefined> {
+  authorizeDispatch?: Gate, cancellation?: AbortSignal, observe?: (state: UpstreamObservation) => void,
+  prepareDispatch?: PreDispatch): Promise<CallOutcome | undefined> {
   const registered = resolveOperation(cfg, tool);
   if (!registered) return undefined;
   const { upstream: u, url } = registered;
@@ -148,6 +242,10 @@ async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<
   const fail = (code: string, message: string, details?: unknown): CallOutcome => ({ success: false, error: { code, message, ...(details === undefined ? {} : { details }) }, durationMs: Date.now() - t0 });
   const serialized = JSON.stringify(registered.encode(args));
   if (Buffer.byteLength(serialized) > MAX_REQUEST_BYTES) return fail('request_too_large', 'API upstream request is too large');
+  if (prepareDispatch) {
+    const refused = await prepareDispatch(registered, serialized);
+    if (refused) return fail('dispatch_denied', refused);
+  }
   const denied = authorizeDispatch?.(registered, serialized);
   if (denied) return fail('dispatch_denied', denied);
   let res: Response;
@@ -156,7 +254,9 @@ async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<
     observe?.('attempted');
     res = await fetchImpl(url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'application/json', ...(u.kind === 'grpc' ? { 'connect-protocol-version': '1' } : {}), ...u.headers },
+      headers: { 'content-type': 'application/json',
+        accept: observe && registered.protocol === 'graphql' ? 'application/graphql-response+json, application/json' : 'application/json',
+        ...(u.kind === 'grpc' ? { 'connect-protocol-version': '1' } : {}), ...u.headers },
       body: serialized,
       signal: cancellation ? AbortSignal.any([deadline, cancellation]) : deadline,
       redirect: 'error',
@@ -165,6 +265,10 @@ async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<
   } catch (e) {
     return fail('unavailable', `upstream ${u.id} unreachable: ${(e as Error).message}`);
   }
+  if (observe) return parseWitnessedUpstreamResponse(res, registered.protocol, fail,
+    result => ({ success: true, result, durationMs: Date.now() - t0 }), observe);
+
+  // The unprotected admin/public helper retains compatibility with existing response codecs.
   let json: unknown;
   try {
     json = await readBoundedJson(res, MAX_RESPONSE_BYTES);
@@ -175,7 +279,6 @@ async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<
   const j = (json ?? {}) as Record<string, unknown>;
   if (u.kind === 'graphql') {
     if (Array.isArray(j.errors) && j.errors.length) {
-      if (j.errors.every(e => e && typeof e.message === 'string')) observe?.('application-failure');
       return fail('graphql', j.errors.map(e => e && typeof e.message === 'string' ? e.message : 'error').join('; '),
         { errors: j.errors, data: j.data ?? null });
     }
@@ -183,7 +286,6 @@ async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<
     return { success: true, result: j.data ?? null, durationMs: Date.now() - t0 };
   }
   if (!res.ok) {
-    if (typeof j.code === 'string' && typeof j.message === 'string') observe?.('application-failure');
     return fail(typeof j.code === 'string' ? j.code : 'http_' + res.status,
       typeof j.message === 'string' ? j.message : `upstream ${u.id} returned ${res.status}`, j.details);
   }
@@ -194,6 +296,14 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
   const trust = ctx.workloadTrust;
   const network = ctx.net;
   if (!trust?.workloadAudience || !network) return;
+  const independent = trust.workloadIndependentAdmission();
+  const admissionClient = ctx.workloadAdmissionClient;
+  if (independent && (!admissionClient || !ctx.workloadEvidence || !ctx.workloadAudit)) {
+    throw new Error('Strict independent admission was configured but not initialized');
+  }
+  let admitting = false, recovering = 0;
+  let admissionState: 'unobserved' | 'available' | 'unavailable' = 'unobserved';
+  let admissionObservedAt = -Infinity;
   const proofs = new WorkloadProofs(trust);
   const scheduler = new ExecutionScheduler();
   const loopback = (address?: string) => address === '127.0.0.1' || address === '::ffff:127.0.0.1';
@@ -215,6 +325,7 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     }
     return registered.protocol === 'connect' && registered.service === bind.service && registered.rpc === bind.method;
   };
+  ctx.setWorkloadAdmissionStatus?.(() => performance.now() - admissionObservedAt < 5000 ? admissionState : 'unobserved');
   router.post('/challenge', (req, res) => {
     res.set('Cache-Control', 'no-store');
     if (!loopback(req.socket.remoteAddress)) return void res.sendStatus(403);
@@ -222,6 +333,7 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     const generation = ctx.reloadState?.().generation;
     if (!input.success || generation === undefined) return void res.sendStatus(400);
     const cfg = ctx.config();
+    if (independent && !input.data.operationId) return void res.status(403).json({ error: 'workload-operation-id-required' });
     if (input.data.operationId && !ctx.workloadEvidence) return void res.status(403).json({ error: 'workload-not-authorized' });
     const challenge = proofs.issue(input.data.workload, input.data.argumentsDigest, generation, w => allowed(cfg, w), false, input.data.operationId);
     if (!challenge) return void res.status(403).json({ error: 'workload-not-authorized' });
@@ -237,13 +349,14 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
       if (!input.success || generation === undefined) return void res.sendStatus(400);
       // A challenge never looks up an execution, and cannot reveal whether it exists.
       const { workload, ...ref } = input.data;
+      if (independent && !('operationId' in ref)) return void res.status(403).json({ error: 'workload-operation-id-required' });
       const digest = workloadArgumentsDigest(ref)!;
       const challenge = proofs.issue(workload, digest, generation, w => allowed(ctx.config(), w), true,
         'operationId' in ref ? ref.operationId : undefined);
       if (!challenge) return void res.status(403).json({ error: 'workload-not-authorized' });
       res.json(challenge);
     });
-    router.post('/status', (req, res) => {
+    router.post('/status', async (req, res) => {
       res.set('Cache-Control', 'no-store');
       if (!loopback(req.socket.remoteAddress)) return void res.sendStatus(403);
       const input = workloadCall.safeParse(req.body);
@@ -255,6 +368,27 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
         const { binding, challenge } = verified;
         const ref = statusArguments.parse(input.data.arguments);
         const owner = { domain: challenge.domain, tenant: binding.tenant, workload: binding.id, subject: binding.subject, operation: challenge.operation };
+        if (independent) {
+          if (!('operationId' in ref)) return void res.status(403).json({ error: 'workload-operation-id-required' });
+          if (recovering >= 4) return void res.status(429).json({ error: 'workload-recovery-busy', retryable: false });
+          recovering++;
+          try {
+            const receipt = await admissionClient!.lookup({ ...owner, stream: journal.stream,
+              operationKey: workloadOperationKey(owner, ref.operationId) }, journal.admissionFloor());
+            if (!trust.workloadKey(binding) || !allowed(ctx.config(), binding) ||
+                ctx.reloadState?.().generation !== generation || performance.now() >= verified.until) {
+              return void res.status(403).json({ error: 'workload-not-authorized' });
+            }
+            if (!receipt) {
+              const local = journal.lookupOperation(ref.operationId, owner);
+              return void (local ? res.status(202).json({ state: 'admission-outcome-unknown', retryable: false }) :
+                res.status(404).json({ error: 'execution-not-found' }));
+            }
+            const local = journal.lookup(receipt.payload.executionId, owner);
+            return void res.json({ ...(local ?? { executionId: receipt.payload.executionId, state: 'outcome-unknown',
+              evidence: 'recovery-required', externalOutcome: 'unknown', retryable: false }), admission: 'independent-historical' });
+          } finally { recovering--; }
+        }
         const evidence = 'operationId' in ref ? journal.lookupOperation(ref.operationId, owner) : journal.lookup(ref.executionId, owner);
         if (!evidence) return void res.status(404).json({ error: 'execution-not-found' });
         res.json(evidence);
@@ -273,6 +407,7 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     const authenticated = proofs.verify(input.data, generation, w => allowed(cfg, w));
     if (!authenticated) return void res.status(403).json({ error: 'workload-not-authorized' });
     const { binding, challenge, until } = authenticated;
+    if (independent && challenge.format !== 4) return void res.status(403).json({ error: 'workload-operation-id-required' });
     const params = input.data.arguments as Record<string, unknown>; // verified bounded JSON object
     const principal = clientPrincipal('workload:' + binding.id, { servers: [binding.upstream], tools: [binding.operation] });
     const approved = executionContext({ target: { principal: principal.id, serverId: binding.upstream,
@@ -290,40 +425,100 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     let intent: ReturnType<NonNullable<typeof journal>['begin']> | undefined;
     let attempted = false;
     let responseObserved = false;
-    let applicationFailure = false;
+    let applicationObservation: 'failure' | 'partial' | 'invalid' | undefined;
     const admission: { result?: Exclude<ReturnType<WorkloadExecutionJournal['admit']>, { state: 'new' }> } = {};
     let evidenceUnavailable = false;
     let auditUnavailable = false;
+    let independentFailure: 'unavailable' | 'conflict' | 'busy' | 'outcome-unknown' | undefined;
+    let historicalId: string | undefined;
+    let newIndependentDecision = false;
+    const targetMatches = (registered: Registered, encoded: string) => {
+      const wire = JSON.parse(encoded);
+      const args = registered.protocol === 'graphql' ? wire.variables : wire;
+      return registered.url === challenge.target && workloadArgumentsDigest(args) === challenge.argumentsDigest &&
+        (challenge.format === 1 || registered.protocol === challenge.protocol) &&
+        (binding.format !== 2 || binding.protocol !== 'graphql' || hash(wire.query) === binding.documentDigest);
+    };
+    const prepareIntent = (registered: Registered) => {
+      if (!journal) return false;
+      const reservation = ctx.workloadAudit?.reserve();
+      if (ctx.workloadAudit && !reservation) throw new WorkloadAuditAdmissionRefused('Independent audit lease is unavailable');
+      const { revision } = trust.status();
+      if (!revision) return false;
+      const evidenceIntent = { protocol: registered.protocol, generation, revision, workload: binding.id,
+        domain: challenge.domain, tenant: binding.tenant, subject: binding.subject, operation: challenge.operation };
+      if (challenge.format === 4) {
+        const result = journal.admit(evidenceIntent, { key: workloadOperationKey(evidenceIntent, challenge.operationId),
+          request: workloadOperationRequest(challenge) }, reservation);
+        if (result.state !== 'new') {
+          admission.result = result;
+          return false;
+        }
+        intent = result.handle;
+      } else intent = journal.begin(evidenceIntent, reservation);
+      return true;
+    };
+    const prepareIndependent: PreDispatch | undefined = independent && admissionClient && journal && challenge.format === 4 ?
+      async (registered, encoded) => {
+        if (!targetMatches(registered, encoded) || !permitted() || controller.signal.aborted ||
+            ctx.reloadState?.().generation !== generation) return 'workload-not-authorized';
+        if (admitting) {
+          independentFailure = 'busy';
+          return 'workload-admission-busy';
+        }
+        admitting = true;
+        try {
+          const owner = { stream: journal.stream, domain: challenge.domain, tenant: binding.tenant, workload: binding.id,
+            subject: binding.subject, operation: challenge.operation, operationKey: workloadOperationKey(challenge, challenge.operationId) };
+          const prior = journal.admissionFloor();
+          if (!permitted() || controller.signal.aborted || ctx.reloadState?.().generation !== generation) return 'workload-not-authorized';
+          journal.checkAdmissionCapacity();
+          if (!prepareIntent(registered)) {
+            if (admission.result?.state === 'conflict') independentFailure = 'conflict';
+            else if (admission.result?.state === 'existing') {
+              const seen = await admissionClient.lookup(owner, prior);
+              if (seen) historicalId = seen.payload.executionId;
+              else independentFailure = 'outcome-unknown';
+            }
+            return 'workload-admission-already-recorded';
+          }
+          if (!intent || !permitted() || controller.signal.aborted) return 'workload-not-authorized';
+          const claim = await admissionClient.claim({ ...owner, protocol: challenge.protocol,
+            requestDigest: workloadOperationRequest(challenge), executionId: intent.executionId }, prior);
+          admissionState = 'available';
+          admissionObservedAt = performance.now();
+          if (claim.disposition === 'historical') {
+            historicalId = claim.receipt.payload.executionId;
+            return 'workload-admission-already-recorded';
+          }
+          if (claim.receipt.payload.executionId !== intent.executionId) throw new Error('Independent admission execution ID mismatch');
+          journal.installAdmissionFloor({ sequence: claim.receipt.payload.sequence,
+            digest: executionAdmissionReceiptDigest(claim.receipt) }, prior);
+          // Only the original, nonce-bound network response can arm this one in-memory dispatch.
+          newIndependentDecision = true;
+          return undefined;
+        } catch (error) {
+          if (error instanceof WorkloadAuditAdmissionRefused) { auditUnavailable = true; return 'workload-audit-ineligible'; }
+          admissionState = 'unavailable';
+          admissionObservedAt = performance.now();
+          independentFailure = typeof error === 'object' && error && 'status' in error && error.status === 409
+            ? 'conflict' : intent ? 'outcome-unknown' : 'unavailable';
+          return 'workload-independent-admission-denied';
+        } finally { admitting = false; }
+      } : undefined;
     try {
       const result = await scheduler.run(binding.tenant, until, controller.signal, () =>
         invokeApiUpstream(cfg, challenge.operation, params, network.fetch, (registered, encoded) => {
-          const wire = JSON.parse(encoded);
-          const args = registered.protocol === 'graphql' ? wire.variables : wire;
-          if (registered.url !== challenge.target || workloadArgumentsDigest(args) !== challenge.argumentsDigest ||
-              (challenge.format !== 1 && registered.protocol !== challenge.protocol) ||
-              (binding.format === 2 && binding.protocol === 'graphql' && hash(wire.query) !== binding.documentDigest)) {
-            return 'workload-dispatch-mismatch';
-          }
+          if (!targetMatches(registered, encoded)) return 'workload-dispatch-mismatch';
           const actual: ExecutionContext = { ...approved, target: { ...approved.target, serverId: registered.upstream.id, name: registered.operation },
             generation: ctx.reloadState?.().generation };
           if (!permit.consume(actual, controller.signal)) return 'workload-not-authorized';
-          if (!journal) return challenge.format === 4 ? 'workload-not-authorized' : undefined;
+          if (!journal) return challenge.format === 4 || independent ? 'workload-not-authorized' : undefined;
           try {
-            const reservation = ctx.workloadAudit?.reserve();
-            if (ctx.workloadAudit && !reservation) throw new WorkloadAuditAdmissionRefused('Independent audit lease is unavailable');
-            const { revision } = trust.status();
-            if (!revision) return 'workload-not-authorized';
-            const evidenceIntent = { protocol: registered.protocol, generation, revision, workload: binding.id,
-              domain: challenge.domain, tenant: binding.tenant, subject: binding.subject, operation: challenge.operation };
-            if (challenge.format === 4) {
-              const result = journal.admit(evidenceIntent, { key: workloadOperationKey(evidenceIntent, challenge.operationId),
-                request: workloadOperationRequest(challenge) }, reservation);
-              if (result.state !== 'new') {
-                admission.result = result;
-                return 'workload-admission-already-recorded';
-              }
-              intent = result.handle;
-            } else intent = journal.begin(evidenceIntent, reservation);
+            if (independent) {
+              if (!newIndependentDecision || !intent) return 'workload-independent-admission-denied';
+              newIndependentDecision = false;
+            } else if (!prepareIntent(registered) || !intent) return 'workload-admission-already-recorded';
             journal.dispatchBoundary(intent);
             if (ctx.workloadAudit) {
               const finalAudit = ctx.workloadAudit.reserve();
@@ -339,25 +534,37 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
             auditUnavailable = true;
             return 'workload-audit-ineligible';
           }
-          // Synchronous persistence can cross a security deadline. Re-check the live policy before sending bytes.
+          // No asynchronous gap after final policy, trust and audit checks.
           return !controller.signal.aborted && permitted() ? undefined : 'workload-not-authorized';
         }, controller.signal, state => {
           if (state === 'attempted') attempted = true;
           else if (state === 'response-observed') responseObserved = true;
-          else applicationFailure = true;
-        }));
+          else applicationObservation = state === 'application-failure' ? 'failure' : state === 'application-partial' ? 'partial' : 'invalid';
+        }, prepareIndependent));
       const out = result.admitted ? result.value : undefined;
       const state = !attempted ? 'not-dispatched' : responseObserved ? 'upstream-response-observed' : 'outcome-unknown';
       if (journal && intent) {
-        try { journal.finish(intent, state, out?.success === true, applicationFailure); }
+        try { journal.finish(intent, state, out?.success === true, applicationObservation ?? false); }
         catch { evidenceUnavailable = true; }
         if (!evidenceUnavailable && trust.workloadAuditConfigured) {
           // A checkpoint is a distinct assurance layer; failure leaves the recorded tail unsigned.
-          try { journal.checkpoint(head => trust.signWorkloadCheckpoint(head)); }
-          catch { /* The evidence itself remains durable. Export reports the actual signed coverage. */ }
+          try { const state = journal.checkpoint(head => trust.signWorkloadCheckpoint(head)); ctx.noteWorkloadSigning?.(state); }
+          catch { ctx.noteWorkloadSigning?.('error'); }
         }
       }
       if (res.destroyed) return;
+      if (independentFailure) {
+        if (independentFailure === 'conflict') return void res.status(409).json({ error: 'workload-operation-conflict', retryable: false });
+        return void res.status(independentFailure === 'busy' ? 429 : 503).json({
+          error: 'workload-independent-admission-' + independentFailure, state: 'not-dispatched', retryable: false,
+        });
+      }
+      if (historicalId) {
+        if (!permitted()) return void res.status(403).json({ error: 'workload-not-authorized' });
+        res.set('Sigilrail-Execution-Id', historicalId);
+        return void res.status(202).json({ executionId: historicalId, duplicate: true, admission: 'independent-historical',
+          state: 'outcome-unknown', retryable: false });
+      }
       if (admission.result?.state === 'conflict') {
         return void res.status(409).json({ error: 'workload-operation-conflict', retryable: false });
       }
@@ -381,7 +588,7 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
         error: result.reason === 'busy' ? 'workload-queue-full' : 'workload-expired-or-cancelled', ...evidence,
       });
       if (!out || (!out.success && out.error.code === 'dispatch_denied')) return void res.status(403).json({ error: 'workload-not-authorized', ...evidence });
-      if (!out.success) return void res.status(502).json({ error: 'workload-upstream-failed', ...evidence, externalOutcome: attempted ? 'unknown' : 'not-dispatched' });
+      if (!out.success) return void res.status(502).json({ error: 'workload-upstream-failed', ...evidence, ...(applicationObservation ? { applicationObservation } : {}), externalOutcome: attempted ? 'unknown' : 'not-dispatched' });
       res.json({ success: true, result: out.result });
     } finally {
       res.off('close', disconnected);
@@ -395,6 +602,10 @@ registerFeature({
   since: '6.1.0',
   summary: 'GraphQL and gRPC (Connect / JSON transcoding) upstreams exposed as tools',
   mount: (router, ctx) => {
+    router.get('/assurance', (_req, res) => {
+      res.set('Cache-Control', 'no-store');
+      res.json(ctx.workloadAssurance?.() ?? { mode: 'disabled', mayEvaluateProtectedDispatch: false });
+    });
     router.get('/', (_req, res) => {
       const cfg = ctx.config();
       res.json({ upstreams: upstreams(cfg).map((u) => ({ id: u.id, kind: u.kind, url: u.url })), tools: apiUpstreamTools(cfg) });

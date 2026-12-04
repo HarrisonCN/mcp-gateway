@@ -154,6 +154,42 @@
       "limitations": [
         "Single Gateway and independently configured single POSIX witness. No silent downgrade, cross-Gateway exactly-once guarantee, archive or production qualification."
       ]
+    },
+    {
+      "id": "independent-operation-admission",
+      "status": "Integration Verified",
+      "entry": "Protected format-4 Connect and GraphQL dispatch; authenticated format-5 recovery",
+      "source": [
+        "src/security/execution-admission.ts",
+        "src/security/execution-admission-service.ts",
+        "src/security/workload-execution-journal.ts",
+        "src/features/api-upstreams.ts"
+      ],
+      "boundary": "Gate consumes only the original signed new response, with durable local intent, retained independent floor and final policy/trust/audit revalidation",
+      "test": [
+        "test/execution-admission-xv.test.ts",
+        "test/independent-admission-xv.test.ts"
+      ],
+      "limitations": [
+        "Single trusted Gateway, TLS loopback and separate POSIX peer storage. No cross-replica fencing, atomic external effect, indefinite deduplication, or guarantee after all independent anchors jointly roll back."
+      ]
+    },
+    {
+      "id": "strict-witnessed-protocol-outcomes",
+      "status": "Integration Verified",
+      "entry": "Protected unary Connect and configured GraphQL outcome/ledger recording",
+      "source": [
+        "src/features/api-upstreams.ts",
+        "src/transport/bounded-json.ts",
+        "src/security/workload-execution-ledger.ts"
+      ],
+      "boundary": "Malformed and partial application envelopes cannot be persisted as successful; transport failures retain unknown outcome",
+      "test": [
+        "test/workload-protocol-outcomes-xv.test.ts"
+      ],
+      "limitations": [
+        "Protocol observations are not proof of an external business result. Ordinary non-witnessed routing preserves compatibility."
+      ]
     }
   ]
 }

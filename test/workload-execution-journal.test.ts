@@ -117,7 +117,7 @@ describe.skipIf(process.platform === 'win32')('local workload execution evidence
       const historical = initial.begin(owner);
       const sqlite = loadSqlite()!;
       const db = new sqlite.DatabaseSync(path);
-      try { db.exec('DROP TABLE workload_admission; DROP TABLE workload_audit_anchor'); } finally { db.close(); }
+      try { db.exec('DROP TABLE workload_admission; DROP TABLE workload_audit_anchor; DROP TABLE workload_admission_floor'); } finally { db.close(); }
       expect(new WorkloadExecutionJournal(path, true).exportLocal().entries[0]?.payload.format).toBe(1);
       const first = new WorkloadExecutionJournal(path, false, stream);
       expect(first.lookup(historical.executionId, owner)).toMatchObject({ dispatch: 'no-boundary-recorded', evidence: 'incomplete' });

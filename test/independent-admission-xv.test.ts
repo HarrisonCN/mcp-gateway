@@ -1,0 +1,267 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { join } from 'node:path';
+import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { afterEach, describe, expect, it } from 'vitest';
+import { loadConfig } from '../src/config/loader.js';
+import { Gateway } from '../src/gateway/index.js';
+import { WorkloadExecutionJournal } from '../src/security/workload-execution-journal.js';
+import { hybridKeygen, hybridSign } from '../src/security/pq.js';
+import { workloadArgumentsDigest, workloadProofBytes } from '../src/security/workload-proof.js';
+import { ExecutionWitnessSignerTrust } from '../src/security/execution-witness-signer-trust.js';
+import { fetchExecutionWitnessHead, submitExecutionWitnessCheckpointObject } from '../src/security/execution-witness-service.js';
+import { normalizeTrustSnapshot } from '../src/security/trust-store.js';
+import { hash, verifyPublication } from '../src/security/witness-v2.js';
+import { cli, deployment, localCert, port, seal, sha, stop } from './helpers/witness-deployment.js';
+
+let deployed: Awaited<ReturnType<typeof deployment>> | undefined;
+const children: ChildProcess[] = [];
+let embeddedGateway: Gateway | undefined;
+afterEach(async () => {
+  await embeddedGateway?.stop();
+  embeddedGateway = undefined;
+  await Promise.all(children.splice(0).map(stop));
+  await deployed?.close();
+  deployed = undefined;
+});
+
+async function until<T>(fn: () => Promise<T>, want: (got: T) => boolean, timeout = 12000) {
+  const end = performance.now() + timeout;
+  do {
+    const got = await fn().catch(() => undefined);
+    if (got !== undefined && want(got)) return got;
+    await sleep(100);
+  } while (performance.now() < end);
+  throw new Error('Did not observe expected runtime state');
+}
+
+describe.skipIf(process.platform === 'win32')('Phase XV independent execution continuity', () => {
+  it('kills a real Gateway, restores a pre-operation backup, and does not repeat the unanchored non-idempotent GraphQL mutation', async () => {
+    const f = deployed = await deployment();
+    const scope = { tenant: 'team', subject: 'inventory-worker', purpose: 'workload-identity' };
+    const target = { ...f.target, ...scope };
+    const auditScope = { tenant: null, subject: 'journal-signer', purpose: 'audit-signer' };
+    const auditTarget = { ...auditScope, keyId: 'audit-key', keyVersion: 1 };
+    const auditKey = hybridKeygen('ml-dsa-65', 'native');
+    const acfg = { ...f.acfg, operators: f.acfg.operators.map(o => o.id === 'register2' ? { ...o, scope: auditScope } :
+      o.id === 'anchor' ? { ...o, role: 'lifecycle', scope: auditScope } : o.scope ? { ...o, scope } : o),
+      independentWitness: { roots: f.roots, endpoint: f.endpoints.wsubmit } };
+    seal(f.ac, acfg);
+    cli('pq', 'authority', 'migrate', f.ac, '--commit', '--json');
+    cli('pq', 'witness', 'init', f.wc, '--json');
+    await f.start('witness');
+    await f.start('authority');
+    const current = async (revision: number) => until(async () =>
+      verifyPublication((await f.call('read', '/v2/current')).publication, f.roots),
+      result => result.receipt.payload.revision === revision);
+    const transition = (role: string, operation: Record<string, unknown>) => f.call(role, '/v1/transition', operation)
+      .catch(cause => { throw new Error('Witnessed transition refused: ' + operation.operationId, { cause }); });
+    const terminal = await current(1);
+    const reg = await transition('register', { ...f.register(terminal.receipt.payload.snapshotDigest), target });
+    const act = await transition('lifecycle', { action: 'activate', operationId: 'act', expectedRevision: reg.revision,
+      expectedSnapshotDigest: reg.snapshotDigest, target });
+    expect(act.revision).toBe(3);
+    const auditReg = await transition('register2', { ...f.register(act.snapshotDigest), operationId: 'reg-audit',
+      expectedRevision: act.revision, target: auditTarget, publicKey: auditKey.publicKey });
+    const auditActive = await transition('anchor', { action: 'activate', operationId: 'activate-audit',
+      expectedRevision: auditReg.revision, expectedSnapshotDigest: auditReg.snapshotDigest, target: auditTarget });
+    expect(auditActive.revision).toBe(5);
+    const signedTrust = await current(5);
+    const keyFile = join(f.directory('audit-signer'), 'key.json');
+    seal(keyFile, auditKey.privateKey);
+
+    const upstream = spawn(process.execPath, ['examples/connect-runtime-adapter/adapter.mjs'], {
+      env: { ...process.env, PORT: '0' }, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    children.push(upstream);
+    const output = createInterface({ input: upstream.stdout! });
+    const upstreamPort = await new Promise<number>((resolve, reject) => {
+      output.once('line', line => resolve(JSON.parse(line).port));
+      upstream.once('error', reject);
+      upstream.once('exit', code => reject(new Error('sidecar exited: ' + code)));
+    });
+    let calls = 0;
+    output.on('line', line => { if (JSON.parse(line).event === 'lookup') calls++; });
+    const dir = f.directory('runtime'), file = join(dir, 'settings.json'), config = join(dir, 'gateway.json');
+    const evidenceFile = join(dir, 'workload-evidence.sqlite');
+    const gatewayPort = await port(), base = 'http://127.0.0.1:' + gatewayPort, upstreamOrigin = 'http://127.0.0.1:' + upstreamPort;
+    const dns = 'example.Inventory', rpc = 'Lookup';
+    const effectsFile = join(dir, 'external-effects');
+    writeFileSync(effectsFile, '');
+    const graphql = spawn(process.execPath, ['test/fixtures/workload-graphql.mjs'], {
+      env: { ...process.env, XV_TEST_EFFECTS_FILE: effectsFile }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    });
+    children.push(graphql);
+    let graphqlCalls = 0;
+    graphql.on('message', (message: { received?: boolean }) => { if (message.received) graphqlCalls++; });
+    const graphqlPort = await new Promise<number>((resolve, reject) => {
+      graphql.once('message', (message: { port: number }) => resolve(message.port));
+      graphql.once('error', reject);
+      graphql.once('exit', code => reject(new Error('GraphQL fixture exited: ' + code)));
+    });
+    const graphqlTarget = 'http://127.0.0.1:' + graphqlPort + '/graphql';
+    const document = 'mutation Stock($resource: InventoryResource!) { stock(resource: $resource) { sku available } }';
+    const structured = { resource: { catalog: 'private', item: { sku: 'demo' } } };
+    const exactArgumentsDigest = workloadArgumentsDigest(structured);
+    const identity = { tenant: scope.tenant, subject: scope.subject, keyId: target.keyId, keyVersion: 1 };
+
+    seal(file, { roots: f.roots, authority: f.endpoints.read, witness: f.endpoints.wread, floorDb: join(dir, 'floor.sqlite'),
+      initialPin: { revision: 5, receiptDigest: hash(signedTrust.receipt) }, maxAgeMs: 4000, bindings: [],
+      auditSigner: { subject: auditScope.subject, keyId: auditTarget.keyId, keyVersion: 1, keyFile },
+      workloadIdentity: { audience: 'inventory-gateway:instance-one', bindings: [
+        { id: 'inventory-worker', tenant: scope.tenant, subject: scope.subject, keyId: target.keyId, keyVersion: 1,
+          upstream: 'inventory', operation: 'lookup', service: dns, method: rpc, resource: { argument: 'sku', value: 'demo' }, target: upstreamOrigin + '/' + dns + '/' + rpc },
+        { ...identity, id: 'stock-graphql', format: 2, protocol: 'graphql', capabilityVersion: 1,
+          upstream: 'stock', operation: 'read', resource: { exactArgumentsDigest }, target: graphqlTarget, documentDigest: hash(document) },
+        { ...identity, id: 'inventory-connect-v2', format: 2, protocol: 'connect', capabilityVersion: 1,
+          upstream: 'inventory', operation: 'lookup', service: dns, method: rpc,
+          resource: { exactArgumentsDigest: workloadArgumentsDigest({ sku: 'demo' }) }, target: upstreamOrigin + '/' + dns + '/' + rpc },
+        { id: 'mismatched-destination', tenant: scope.tenant, subject: scope.subject, keyId: target.keyId, keyVersion: 1,
+          upstream: 'inventory', operation: 'lookup', service: dns, method: rpc, resource: { argument: 'sku', value: 'demo' }, target: upstreamOrigin + '/another-service/Lookup' },
+      ] } });
+    expect(cli('pq', 'trust', 'init-runtime', file, '--json')).toMatchObject({ ok: true, revision: 5 });
+    const adminKey = randomBytes(32).toString('hex');
+    seal(config, { version: 13, port: gatewayPort, host: '127.0.0.1', logLevel: 'error', servers: [],
+      auth: { strategy: 'api-key', apiKeys: [adminKey] }, runtimeTrust: { settingsFile: file, workloadEvidenceFile: evidenceFile },
+      features: { apiUpstreams: [{ id: 'inventory', kind: 'grpc', url: upstreamOrigin, destinationPolicy: 'loopback-only', timeoutMs: 2000,
+        methods: [{ name: 'lookup', service: dns, method: rpc }] },
+        { id: 'stock', kind: 'graphql', url: graphqlTarget, destinationPolicy: 'loopback-only', timeoutMs: 9500,
+          operations: [{ name: 'read', document }] },
+      ] } });
+
+    const route = '/api/v1/workload/api-upstreams';
+    const post = (path: string, value: unknown) => fetch(base + route + path, { method: 'POST',
+      headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) });
+    const make = async (workload: string, value: unknown, operationId?: string) => {
+      const issued = await until(() => post('/challenge', { workload, operationId, argumentsDigest: workloadArgumentsDigest(value) }), r => r.ok);
+      const challenge = await issued.json() as Parameters<typeof workloadProofBytes>[0];
+      return () => post('/call', { nonce: challenge.nonce, arguments: value,
+        signature: hybridSign(f.regKey.privateKey, workloadProofBytes(challenge), 'native') });
+    };
+    const startGateway = async () => {
+      embeddedGateway = new Gateway(await loadConfig(config));
+      await embeddedGateway.start();
+    };
+    await startGateway();
+    const args = { sku: 'demo' };
+    await sleep(1100); // Eligibility includes the configured clock-skew margin after activation.
+    expect((await (await make('inventory-connect-v2', args))()).status).toBe(200);
+    await until(async () => calls, n => n === 1);
+    const journal = new WorkloadExecutionJournal(evidenceFile);
+    const bundle = journal.exportLocal();
+    expect(bundle.checkpoints).toHaveLength(1);
+    await embeddedGateway!.stop();
+    embeddedGateway = undefined;
+
+    const wdir = f.directory('continuous-audit-witness'), wport = await port(), tls = localCert(wdir);
+    const [signingKeyFile, auditSnapshotFile, witnessConfig, dynamicSettings, writerToken, readerToken, writer, reader] =
+      ['witness-key', 'signer-snapshot', 'witness-config', 'trust-settings', 'writer-token', 'reader-token', 'writer', 'reader'].map(n => join(wdir,n));
+    const witnessKey = hybridKeygen('ml-dsa-65', 'native');
+    const auditSnapshot = normalizeTrustSnapshot({ ...signedTrust.candidate.snapshot,
+      keys: signedTrust.candidate.snapshot.keys.filter(k => k.purpose === 'audit-signer') });
+    const wscope = { stream: bundle.stream, instance: bundle.stream, tenant: null, domain: f.roots.domain, subject: auditScope.subject };
+    seal(dynamicSettings!, { roots: f.roots, authority: f.endpoints.read, witness: f.endpoints.wread,
+      floorDb: join(wdir, 'trust-floor.sqlite'), initialPin: { revision: 5, receiptDigest: hash(signedTrust.receipt) },
+      maxAgeMs: 4000, auditWitnessOnly: true, bindings: [] });
+    cli('pq', 'trust', 'init-runtime', dynamicSettings!, '--json');
+    const provider = new ExecutionWitnessSignerTrust(dynamicSettings!, wscope, witnessKey.publicKey);
+    const roots = { witnessId: 'independent-dynamic-execution', signerTrustDigest: hash(auditSnapshot), publicKey: witnessKey.publicKey,
+      signerAuthorityDigest: provider.trustRootDigest, scope: wscope };
+    const submitSecret = randomBytes(32).toString('base64url'), readSecret = randomBytes(32).toString('base64url');
+    writeFileSync(writerToken!, submitSecret, { mode: 0o600 });
+    writeFileSync(readerToken!, readSecret, { mode: 0o600 });
+    seal(signingKeyFile!, witnessKey.privateKey);
+    seal(auditSnapshotFile!, auditSnapshot);
+    seal(witnessConfig!, { port: wport, tls, db: join(wdir, 'witness.sqlite'), signingKeyFile, auditSnapshotFile,
+      witnessId: roots.witnessId, scope: wscope, signerTrustDigest: roots.signerTrustDigest, witnessKeyDigest: hash(witnessKey.publicKey),
+      submitTokenSha256: sha(submitSecret), readTokenSha256: sha(readSecret),
+      auditSignerRuntimeSettingsFile: dynamicSettings, auditSignerAuthorityDigest: roots.signerAuthorityDigest });
+    seal(writer!, { ...roots, endpoint: { port: wport, caFile: tls.certFile, tokenFile: writerToken } });
+    seal(reader!, { ...roots, endpoint: { port: wport, caFile: tls.certFile, tokenFile: readerToken } });
+    cli('pq', 'execution-witness', 'init', witnessConfig!, '--json');
+    async function startWitness() {
+      const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-witness', 'start', witnessConfig!, '--json']);
+      children.push(child);
+      await new Promise<void>((resolve, reject) => {
+        const output = createInterface({ input: child.stdout! });
+        output.once('line', line => JSON.parse(line).ok ? resolve() : reject(new Error('Witness refused startup')));
+        child.once('error', reject);
+        child.once('exit', code => reject(new Error('Witness exited: ' + code)));
+      });
+      return child;
+    }
+
+    await startWitness();
+    const genesis = await until(() => submitExecutionWitnessCheckpointObject(writer!, bundle.checkpoints[0]!), r => r.payload.format === 2);
+    expect(genesis.payload.sequence).toBe(3);
+    const ad = f.directory('independent-operation-admission'), adPort = await port(), adTls = localCert(ad);
+    const adKey = hybridKeygen('ml-dsa-65', 'native'), adId = 'operations-continuity';
+    const [adKeyFile, adConfig, adWriterToken, adReaderToken, adWriter, adReader] =
+      ['service-key','service-config','writer-token','reader-token','writer-config','reader-config'].map(n => join(ad,n));
+    const adWriteSecret = randomBytes(32).toString('base64url'), adReadSecret = randomBytes(32).toString('base64url');
+    writeFileSync(adWriterToken!, adWriteSecret, { mode: 0o600 });
+    writeFileSync(adReaderToken!, adReadSecret, { mode: 0o600 });
+    seal(adKeyFile!, adKey.privateKey);
+    const common = { stream: bundle.stream, domain: f.roots.domain, tenant: scope.tenant, subject: scope.subject };
+    seal(adConfig!, { port: adPort, tls: adTls, db: join(ad, 'admission.sqlite'), signingKeyFile: adKeyFile,
+      witnessId: adId, stream: bundle.stream, witnessKeyDigest: hash(adKey.publicKey),
+      scopes: [{ ...common, workload: 'inventory-connect-v2', operation: 'inventory.lookup', protocol: 'connect' },
+        { ...common, workload: 'stock-graphql', operation: 'stock.read', protocol: 'graphql' }],
+      claimTokenSha256: sha(adWriteSecret), readTokenSha256: sha(adReadSecret) });
+    const admissionRoots = { witnessId: adId, stream: bundle.stream, publicKey: adKey.publicKey };
+    seal(adWriter!, { ...admissionRoots, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adWriterToken } });
+    seal(adReader!, { ...admissionRoots, endpoint: { port: adPort, caFile: adTls.certFile, tokenFile: adReaderToken } });
+    cli('pq', 'execution-admission', 'init', adConfig!, '--json');
+    const peer = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'pq', 'execution-admission', 'start', adConfig!, '--json']);
+    children.push(peer);
+    await new Promise<void>((resolve, reject) => {
+      const o = createInterface({ input: peer.stdout! });
+      o.once('line', l => JSON.parse(l).ok ? resolve() : reject(new Error('Admission startup refused')));
+      peer.once('error', reject); peer.once('exit', code => reject(new Error('Admission exited ' + code)));
+    });
+    const settings = JSON.parse(readFileSync(file, 'utf8'));
+    seal(file, { ...settings, workloadEvidenceStream: bundle.stream, workloadAuditContinuity: { readerFile: reader,
+      continuous: { writerFile: writer, refreshMs: 500, leaseMs: 2400,
+        maxUnanchoredEvents: 64, maxUnsignedEvents: 32, maxUnsignedAgeMs: 40000, maxUnanchoredAgeMs: 65000, signAfterMs: 30000 } },
+      workloadIndependentAdmission: { writerFile: adWriter, readerFile: adReader } });
+    const startStrictGateway = async () => {
+      const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', config]);
+      children.push(child);
+      await until(() => fetch(base + '/api/v1/health'), r => r.ok);
+      return child;
+    };
+    let gateway = await startStrictGateway();
+    const before = join(dir, 'before-independent.sqlite');
+    copyFileSync(evidenceFile, before);
+    expect((await post('/challenge', { workload: 'stock-graphql', argumentsDigest: workloadArgumentsDigest(structured) })).status).toBe(403);
+    const operationId = randomUUID();
+    const requests = await Promise.all([make('stock-graphql', structured, operationId), make('stock-graphql', structured, operationId)]);
+    const outcomes = await Promise.all(requests.map(call => call()));
+    expect(outcomes.map(r => r.status).filter(x => x === 200)).toHaveLength(1);
+    expect(outcomes.some(r => r.status === 202 || r.status === 429)).toBe(true);
+    const initialExecutionId = outcomes.find(r => r.ok && r.status === 200)!.headers.get('sigilrail-execution-id');
+    expect(initialExecutionId).toBeTruthy();
+    await until(async () => graphqlCalls, n => n === 1);
+    expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
+    expect((await fetchExecutionWitnessHead(reader!, genesis)).payload.sequence).toBe(3); // the operation stayed unanchored
+    await stop(gateway); // SIGKILL; no graceful audit flush
+    copyFileSync(before, evidenceFile);
+    gateway = await startStrictGateway();
+    const query = await until(() => post('/status-challenge', { workload: 'stock-graphql', operationId }), r => r.ok);
+    const queryChallenge = await query.json() as Parameters<typeof workloadProofBytes>[0];
+    const recovered = await post('/status', { arguments: { operationId }, nonce: queryChallenge.nonce,
+      signature: hybridSign(f.regKey.privateKey, workloadProofBytes(queryChallenge), 'native') });
+    expect(await recovered.json()).toMatchObject({ executionId: initialExecutionId, state: 'outcome-unknown',
+      evidence: 'recovery-required', admission: 'independent-historical', retryable: false });
+    const duplicate = await (await make('stock-graphql', structured, operationId))();
+    expect(duplicate.status).toBe(202);
+    expect(await duplicate.json()).toMatchObject({ executionId: initialExecutionId, duplicate: true, retryable: false });
+    expect((await (await make('inventory-connect-v2', args, randomUUID()))()).status).toBe(200);
+    expect(graphqlCalls).toBe(1);
+    expect(readFileSync(effectsFile, 'utf8')).toBe('stock-mutated\n');
+    await until(async () => calls, n => n === 2);
+    await stop(gateway);
+  }, 50_000);
+});

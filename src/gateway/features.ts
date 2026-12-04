@@ -19,6 +19,10 @@ import { loadFeature, loadRecord, dependencyOrder, dependentsOf, failureOf as mo
 export type { Principal };
 
 export interface FeatureContext {
+  workloadAdmissionClient?: ReturnType<typeof import('../security/execution-admission-service.js').bindExecutionAdmissionClients>;
+  setWorkloadAdmissionStatus?: (read: () => 'unobserved' | 'available' | 'unavailable') => void;
+  workloadAssurance?: () => Readonly<Record<string, unknown>>;
+  noteWorkloadSigning?: (state: 'recorded' | 'not-due' | 'capacity-exhausted' | 'signer-ineligible' | 'error') => void;
   workloadTrust?: import('../security/runtime-trust.js').RuntimeTrust;
   workloadAudit?: { reserve: () => import('../security/workload-execution-journal.js').WorkloadAuditReservation | undefined };
   workloadEvidence?: import('../security/workload-execution-journal.js').WorkloadExecutionJournal;

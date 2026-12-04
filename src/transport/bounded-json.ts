@@ -1,6 +1,8 @@
 /** Bounded response read, including decompressed streams without Content-Length. */
 export class ResponseTooLarge extends Error {}
-export async function readBoundedJson(response: Response, maxBytes: number): Promise<unknown> {
+export class ResponseBodyUnavailable extends Error {}
+export async function readBoundedJson(response: Response, maxBytes: number,
+  decode?: (bytes: Uint8Array) => unknown): Promise<unknown> {
   const size = response.headers.get('content-length');
   if (size !== null && Number(size) > maxBytes) {
     await response.body?.cancel().catch(() => {});
@@ -12,7 +14,12 @@ export async function readBoundedJson(response: Response, maxBytes: number): Pro
   let total = 0;
   try {
     for (;;) {
-      const part = await reader.read();
+      let part: Awaited<ReturnType<typeof reader.read>>;
+      try { part = await reader.read(); }
+      catch (cause) {
+        if (!decode) throw cause;
+        throw new ResponseBodyUnavailable('HTTP response body was interrupted', { cause });
+      }
       if (part.done) break;
       total += part.value.byteLength;
       if (total > maxBytes) {
@@ -24,7 +31,7 @@ export async function readBoundedJson(response: Response, maxBytes: number): Pro
     const bytes = new Uint8Array(total);
     let at = 0;
     for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.byteLength; }
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    return decode ? decode(bytes) : JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } finally { reader.releaseLock(); }
 }
 
