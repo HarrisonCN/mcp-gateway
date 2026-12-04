@@ -93,6 +93,28 @@
         "Experimental",
         "Local execution records; no distributed ledger or completeness proof"
       ]
+    },
+    {
+      "id": "workload-correlated-admission",
+      "status": "Integration Verified",
+      "protocol": "Connect JSON and fixed-operation GraphQL over IPv4 loopback",
+      "entry": "/api/v1/workload/api-upstreams/{challenge,call,status-challenge,status}",
+      "source": [
+        "src/security/workload-proof.ts",
+        "src/security/workload-execution-journal.ts",
+        "src/features/api-upstreams.ts"
+      ],
+      "configuration": "Version 2 capability binding plus runtimeTrust.workloadEvidenceFile",
+      "provider": "Node SQLite on protected POSIX storage and native hybrid proof verification",
+      "boundary": "Signed operation UUID, owner-scoped durable admission before dispatch, and recovery without re-execution",
+      "test": [
+        "test/workload-connect-ix.test.ts",
+        "test/workload-execution-journal.test.ts"
+      ],
+      "limitations": [
+        "Local, not distributed or exactly-once. Restored backups need a separately verified continuity policy.",
+        "Application status is observed by the adapter, not an external business proof."
+      ]
     }
   ]
 }

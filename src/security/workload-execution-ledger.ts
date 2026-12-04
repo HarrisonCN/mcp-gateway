@@ -12,21 +12,27 @@ export const executionUuid = z.uuidv4();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 export const terminalState = z.enum(['not-dispatched', 'upstream-response-observed', 'outcome-unknown']);
 export type TerminalState = z.infer<typeof terminalState>;
-const common = {
-  format: z.literal(1), stream: executionUuid, sequence: trustVersion.max(MAX_EVENTS),
+const common = { stream: executionUuid, sequence: trustVersion.max(MAX_EVENTS),
   previous: digest.nullable(), executionId: executionUuid, observedAt: trustTime,
 };
-const payload = z.discriminatedUnion('type', [
-  z.object({ ...common, type: z.literal('intent'), boot: executionUuid, tenant: trustId, domain: trustId, subject: trustId, workload: trustId,
-    operation: z.string().min(1).max(256), protocol: z.enum(['connect', 'graphql']), generation: z.number().int().nonnegative(),
-    revision: trustVersion }).strict(),
-  z.object({ ...common, type: z.literal('dispatch-boundary') }).strict(),
-  z.object({ ...common, type: z.literal('outcome'), state: terminalState, success: z.boolean() }).strict(),
+export const operationCorrelation = z.object({ key: digest, request: digest }).strict();
+export type OperationCorrelation = z.infer<typeof operationCorrelation>;
+const intentFields = { ...common, type: z.literal('intent'), boot: executionUuid, tenant: trustId, domain: trustId,
+  subject: trustId, workload: trustId, operation: z.string().min(1).max(256), protocol: z.enum(['connect', 'graphql']),
+  generation: z.number().int().nonnegative(), revision: trustVersion };
+const outcomeFields = { ...common, type: z.literal('outcome'), state: terminalState, success: z.boolean() };
+const payload = z.union([
+  z.object({ ...intentFields, format: z.literal(1) }).strict(),
+  z.object({ ...intentFields, format: z.literal(2), correlation: operationCorrelation }).strict(),
+  z.object({ ...common, format: z.literal(1), type: z.literal('dispatch-boundary') }).strict(),
+  z.object({ ...outcomeFields, format: z.literal(1) }).strict(),
+  z.object({ ...outcomeFields, format: z.literal(2), application: z.enum(['failure']) }).strict(),
 ]);
 export type LedgerPayload = z.infer<typeof payload>;
 export type Entry = Readonly<{ payload: LedgerPayload; hash: string }>;
+export const parseExecutionPayload = (raw: unknown): LedgerPayload => payload.parse(raw);
 const entry = z.object({ payload, hash: digest }).strict();
-export const entryHash = (value: LedgerPayload): string => createHash('sha256').update(DOMAIN + '\n' + canonical(value)).digest('hex');
+export const entryHash = (value: LedgerPayload): string => createHash('sha256').update((value.format === 1 ? DOMAIN : 'sigilrail-workload-execution-entry:v2') + '\n' + canonical(value)).digest('hex');
 
 export function verifyExecutionEntries(entries: readonly unknown[], stream: string, checkpoints: readonly CheckpointV2[] = []) {
   if (!executionUuid.safeParse(stream).success || entries.length > MAX_EVENTS) throw new Error('Invalid execution stream');
@@ -43,7 +49,8 @@ export function verifyExecutionEntries(entries: readonly unknown[], stream: stri
         (p.type === 'dispatch-boundary' && before !== 'intent') ||
         (p.type === 'outcome' && (!before || before === 'outcome' ||
           (p.state !== 'not-dispatched' && before !== 'dispatch-boundary') ||
-          (p.success && p.state !== 'upstream-response-observed')))) {
+          (p.success && p.state !== 'upstream-response-observed') ||
+          (p.format === 2 && (p.success || p.state !== 'upstream-response-observed'))))) {
       throw new Error('Invalid execution event sequence');
     }
     pending.set(p.executionId, p.type);

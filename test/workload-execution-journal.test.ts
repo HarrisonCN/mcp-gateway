@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,7 +7,7 @@ import { loadSqlite } from '../src/monitor/audit.js';
 import { entryHash, verifyExecutionEntries } from '../src/security/workload-execution-ledger.js';
 import { checkpointDigest, signCheckpointV2 } from '../src/security/audit-checkpoints.js';
 import { hybridKeygen } from '../src/security/pq.js';
-import { WorkloadExecutionJournal } from '../src/security/workload-execution-journal.js';
+import { workloadOperationKey, WorkloadExecutionJournal } from '../src/security/workload-execution-journal.js';
 
 describe.skipIf(process.platform === 'win32')('local workload execution evidence', () => {
   it('preserves interrupted intents without completing them under a new process identity', () => {
@@ -82,6 +83,58 @@ describe.skipIf(process.platform === 'win32')('local workload execution evidence
       outcome.state = 'upstream-response-observed';
       const invalidEntries = [invalid[0], { payload: outcome, hash: entryHash(outcome) }];
       expect(() => verifyExecutionEntries(invalidEntries, bundle.stream)).toThrow('event sequence');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it.each([
+    'CREATE TABLE zz_extra (id INTEGER PRIMARY KEY) STRICT',
+    'CREATE VIEW zz_extra AS SELECT stream FROM workload_stream',
+    'CREATE TRIGGER zz_extra AFTER INSERT ON workload_execution BEGIN SELECT 1; END',
+    'CREATE INDEX zz_extra ON workload_entry (digest)',
+    'CREATE TABLE zz_extra (entry TEXT UNIQUE)',
+  ])('refuses surplus SQLite schema objects: %s', (ddl) => {
+    const dir = mkdtempSync(join(tmpdir(), 'workload-schema-'));
+    const path = join(dir, 'journal.db');
+    try {
+      const ledger = new WorkloadExecutionJournal(path);
+      const db = new (loadSqlite()!.DatabaseSync)(path);
+      try { db.exec(ddl); } finally { db.close(); }
+      expect(() => ledger.exportLocal()).toThrow('Unexpected workload evidence schema');
+      expect(() => new WorkloadExecutionJournal(path)).toThrow('Unexpected workload evidence schema');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('migrates only known schemas and preserves uncompleted durable admission across restarts', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'workload-admission-'));
+    const path = join(dir, 'journal.db');
+    try {
+      const initial = new WorkloadExecutionJournal(path), stream = initial.stream;
+      const owner = { protocol: 'graphql' as const, generation: 1, revision: 1, domain: 'domain', subject: 'subject',
+        workload: 'test', tenant: 'tenant', operation: 'local.lookup' };
+      const historical = initial.begin(owner);
+      const sqlite = loadSqlite()!;
+      const db = new sqlite.DatabaseSync(path);
+      try { db.exec('DROP TABLE workload_admission'); } finally { db.close(); }
+      expect(new WorkloadExecutionJournal(path, true).exportLocal().entries[0]?.payload.format).toBe(1);
+      const first = new WorkloadExecutionJournal(path, false, stream);
+      expect(first.lookup(historical.executionId, owner)).toMatchObject({ dispatch: 'no-boundary-recorded', evidence: 'incomplete' });
+      const operationId = randomUUID();
+      const request = { key: workloadOperationKey(owner, operationId), request: 'a'.repeat(64) };
+      const admitted = first.admit(owner, request);
+      expect(admitted.state).toBe('new');
+      if (admitted.state !== 'new') throw new Error('Expected durable admission');
+      first.dispatchBoundary(admitted.handle);
+      const restarted = new WorkloadExecutionJournal(path, false, stream);
+      const expected = { executionId: admitted.handle.executionId, state: 'outcome-unknown', retryable: false, evidence: 'incomplete' };
+      expect(restarted.admit(owner, request)).toMatchObject({ state: 'existing', status: expected });
+      expect(restarted.admit(owner, { ...request, request: 'b'.repeat(64) })).toEqual({ state: 'conflict' });
+      expect(restarted.lookupOperation(operationId, owner)).toMatchObject(expected);
+      expect(restarted.lookupOperation(operationId, { ...owner, tenant: 'other' })).toBeUndefined();
+      expect(restarted.lookupOperation(operationId, { ...owner, operation: 'other' })).toBeUndefined();
+      expect(restarted.exportLocal().verification.verifiedThrough).toBe(3);
+      const damaged = new sqlite.DatabaseSync(path);
+      try { damaged.prepare('DELETE FROM workload_admission').run(); } finally { damaged.close(); }
+      expect(() => new WorkloadExecutionJournal(path, false, stream)).toThrow('Execution admission index mismatch');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
