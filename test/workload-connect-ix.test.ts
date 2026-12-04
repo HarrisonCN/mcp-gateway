@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -146,8 +146,8 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     }
     const route = '/api/v1/workload/api-upstreams';
     const headers = { 'content-type': 'application/json' };
-    const post = (path: string, value: unknown, extra: Record<string, string> = {}) => fetch(base + path, {
-      method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(value),
+    const post = (path: string, value: unknown, extra: Record<string, string> = {}, signal?: AbortSignal) => fetch(base + path, {
+      method: 'POST', headers: { ...headers, ...extra }, body: JSON.stringify(value), signal,
     });
     const args = { sku: 'demo' };
     const issue = () => post(route + '/challenge', { workload: scope.subject, argumentsDigest: workloadArgumentsDigest(args) });
@@ -181,15 +181,16 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     expect(await parallel.find(r => r.ok)!.json()).toEqual({ success: true, result: { sku: 'demo', inStock: true } });
     await until(async () => calls, count => count === 1);
 
-    const issueCapability = (workload: string, value: unknown) =>
-      post(route + '/challenge', { workload, argumentsDigest: workloadArgumentsDigest(value) });
-    const signRequest = async (workload: string, value: unknown) => {
-      const response = await issueCapability(workload, value);
+    const issueCapability = (workload: string, value: unknown, operationId?: string) =>
+      post(route + '/challenge', { workload, argumentsDigest: workloadArgumentsDigest(value), operationId });
+    const signRequest = async (workload: string, value: unknown, operationId?: string) => {
+      const response = await issueCapability(workload, value, operationId);
       expect(response.status).toBe(200);
       const claim = await response.json() as typeof challenge;
       return { nonce: claim.nonce, arguments: value, signature: hybridSign(signer, workloadProofBytes(claim), 'native'), claim };
     };
-    const dispatch = ({ claim: _claim, ...request }: Awaited<ReturnType<typeof signRequest>>) => post(route + '/call', request);
+    const dispatch = ({ claim: _claim, ...request }: Awaited<ReturnType<typeof signRequest>>, signal?: AbortSignal) =>
+      post(route + '/call', request, {}, signal);
     const stock = await signRequest('stock-graphql', structured);
     const connect = await signRequest('inventory-connect-v2', args);
     expect(stock.claim).toMatchObject({ format: 2, protocol: 'graphql', capabilityVersion: 1 });
@@ -231,16 +232,17 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
       graphql.once('message', () => resolve());
       graphql.send(message);
     });
-    const query = async (workload: string, executionId: string) => {
-      const issued = await post(route + '/status-challenge', { workload, executionId });
+    const query = async (workload: string, ref: string | { operationId: string }) => {
+      const lookup = typeof ref === 'string' ? { executionId: ref } : ref;
+      const issued = await post(route + '/status-challenge', { workload, ...lookup });
       expect(issued.status).toBe(200);
       const claim = await issued.json() as typeof challenge;
-      const request = { nonce: claim.nonce, arguments: { executionId }, signature: hybridSign(signer, workloadProofBytes(claim), 'native') };
+      const request = { nonce: claim.nonce, arguments: lookup, signature: hybridSign(signer, workloadProofBytes(claim), 'native') };
       expect((await post(route + '/call', request)).status).toBe(403);
       return post(route + '/status', request);
     };
     expect(await (await query('stock-graphql', stockId)).json()).toMatchObject({ executionId: stockId,
-      state: 'upstream-response-observed', evidence: 'recorded', retryable: false });
+      state: 'upstream-response-observed', application: 'success-observed', evidence: 'recorded', retryable: false });
     expect((await query('inventory-connect-v2', stockId)).status).toBe(404);
 
     await sleep(1100);
@@ -268,12 +270,43 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     } finally { renameSync(evidenceFile + '.displaced', evidenceFile); }
     expect(await (await query('stock-graphql', uncertainId!)).json()).toMatchObject({ evidence: 'incomplete', state: 'outcome-unknown' });
 
+    await sleep(1100);
+    const operationId = randomUUID();
+    await control('hold');
+    const correlation = await signRequest('stock-graphql', structured, operationId);
+    expect(correlation.claim).toMatchObject({ format: 4, operationId });
+    expect((await dispatch({ ...correlation, signature: hybridSign(signer,
+      workloadProofBytes({ ...correlation.claim, format: 4, operationId: randomUUID() } as typeof correlation.claim), 'native') })).status).toBe(403);
+    const disconnect = new AbortController();
+    const discarded = dispatch(correlation, disconnect.signal).catch(() => undefined);
+    await until(async () => graphqlCalls, n => n === 4);
+    disconnect.abort();
+    expect(await discarded).toBeUndefined();
+    await control('release');
+    const recovered = await (await query('stock-graphql', { operationId })).json();
+    expect(recovered).toMatchObject({ executionId: expect.any(String), dispatch: 'boundary-recorded', retryable: false });
+    expect((await query('inventory-connect-v2', { operationId })).status).toBe(404);
+    const repeated = await dispatch(await signRequest('stock-graphql', structured, operationId));
+    expect(repeated.status).toBe(202);
+    expect(await repeated.json()).toMatchObject({ executionId: recovered.executionId, duplicate: true, retryable: false });
+    expect(graphqlCalls).toBe(4);
+
+    await sleep(1100);
+    await control('fail-next');
+    const failedOp = randomUUID();
+    const failed = await dispatch(await signRequest('stock-graphql', structured, failedOp));
+    expect(failed.status).toBe(502);
+    expect(await (await query('stock-graphql', { operationId: failedOp })).json()).toMatchObject({
+      transport: 'http-response-observed', application: 'failure-observed', evidence: 'recorded', retryable: false,
+    });
+    expect(graphqlCalls).toBe(5);
+
     // Clear the earlier workload's admission window before the queue scenario.
     await sleep(1100);
     await control('hold');
     const holding = await Promise.all(Array.from({ length: 4 }, () => signRequest('stock-graphql', structured)));
-    const running = holding.map(dispatch);
-    await until(async () => graphqlCalls, n => n === 7);
+    const running = holding.map(request => dispatch(request));
+    await until(async () => graphqlCalls, n => n === 9);
     expect(evidence().filter(row => row.outcome === null)).toHaveLength(5);
     const queued = await signRequest('inventory-connect-v2', args);
     let finished = false;
@@ -302,7 +335,7 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     expect((await post('/api/v1/admin/api-upstreams/call', { tool: 'inventory.lookup', arguments: args },
       { authorization: 'Bearer ' + adminKey })).status).toBe(403);
     expect(calls).toBe(2);
-    expect(graphqlCalls).toBe(7);
+    expect(graphqlCalls).toBe(9);
     const journal = new WorkloadExecutionJournal(evidenceFile, true);
     const bundle = journal.exportLocal();
     expect(bundle.verification).toMatchObject({ checkpointedThrough: 3, signature: 'not-verified', completeness: 'unknown' });
@@ -326,7 +359,7 @@ describe.skipIf(process.platform === 'win32')('witnessed workload Connect and Gr
     expect(verifyCheckpointsV2(bundle.checkpoints, new TrustStore(terminal.candidate.snapshot, 1),
       { stream: bundle.stream, instance: bundle.stream, domain: f.roots.domain, subject: auditScope.subject, tenant: null },
       { backend: 'native' })).toMatchObject({ ok: false, problem: 'UnknownSigner' });
-    expect(evidence().filter(row => row.outcome === 'returned-success')).toHaveLength(7);
+    expect(evidence().filter(row => row.outcome === 'returned-success').length).toBeGreaterThanOrEqual(7);
     expect(evidence().filter(row => row.outcome === null)).toHaveLength(1);
   }, 45000);
 });

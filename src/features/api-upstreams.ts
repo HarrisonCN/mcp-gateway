@@ -3,7 +3,8 @@ import { authorize, clientPrincipal } from '../auth/authorizer.js';
 import { evaluatePolicy } from '../policy/tool-policy.js';
 import { hash } from '../security/witness-v2.js';
 import { ExecutionScheduler } from '../runtime/execution-scheduler.js';
-import { challengeInput, statusArguments, workloadArgumentsDigest, workloadCall, WorkloadProofs } from '../security/workload-proof.js';
+import { challengeInput, statusArguments, statusChallengeInput, workloadArgumentsDigest, workloadCall, workloadOperationRequest, WorkloadProofs } from '../security/workload-proof.js';
+import { workloadOperationKey, type WorkloadExecutionJournal } from '../security/workload-execution-journal.js';
 import type { WorkloadBinding } from '../security/runtime-trust.js';
 import type { FeatureContext } from '../gateway/features.js';
 import type { Router } from 'express';
@@ -139,7 +140,7 @@ export async function callApiUpstream(cfg: GatewayConfig, tool: string, args: Re
 }
 
 async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<string, unknown>, fetchImpl: typeof fetch,
-  authorizeDispatch?: Gate, cancellation?: AbortSignal, observe?: (state: 'attempted' | 'response-observed') => void): Promise<CallOutcome | undefined> {
+  authorizeDispatch?: Gate, cancellation?: AbortSignal, observe?: (state: 'attempted' | 'response-observed' | 'application-failure') => void): Promise<CallOutcome | undefined> {
   const registered = resolveOperation(cfg, tool);
   if (!registered) return undefined;
   const { upstream: u, url } = registered;
@@ -173,11 +174,19 @@ async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<
   }
   const j = (json ?? {}) as Record<string, unknown>;
   if (u.kind === 'graphql') {
-    if (Array.isArray(j.errors) && j.errors.length) return fail('graphql', (j.errors as Array<{ message?: string }>).map((e) => e.message ?? 'error').join('; '), { errors: j.errors, data: j.data ?? null });
+    if (Array.isArray(j.errors) && j.errors.length) {
+      if (j.errors.every(e => e && typeof e.message === 'string')) observe?.('application-failure');
+      return fail('graphql', j.errors.map(e => e && typeof e.message === 'string' ? e.message : 'error').join('; '),
+        { errors: j.errors, data: j.data ?? null });
+    }
     if (!res.ok) return fail('http_' + res.status, `upstream ${u.id} returned ${res.status}`);
     return { success: true, result: j.data ?? null, durationMs: Date.now() - t0 };
   }
-  if (!res.ok) return fail(typeof j.code === 'string' ? j.code : 'http_' + res.status, typeof j.message === 'string' ? j.message : `upstream ${u.id} returned ${res.status}`, j.details);
+  if (!res.ok) {
+    if (typeof j.code === 'string' && typeof j.message === 'string') observe?.('application-failure');
+    return fail(typeof j.code === 'string' ? j.code : 'http_' + res.status,
+      typeof j.message === 'string' ? j.message : `upstream ${u.id} returned ${res.status}`, j.details);
+  }
   return { success: true, result: json, durationMs: Date.now() - t0 };
 }
 
@@ -213,22 +222,24 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     const generation = ctx.reloadState?.().generation;
     if (!input.success || generation === undefined) return void res.sendStatus(400);
     const cfg = ctx.config();
-    const challenge = proofs.issue(input.data.workload, input.data.argumentsDigest, generation, w => allowed(cfg, w));
+    if (input.data.operationId && !ctx.workloadEvidence) return void res.status(403).json({ error: 'workload-not-authorized' });
+    const challenge = proofs.issue(input.data.workload, input.data.argumentsDigest, generation, w => allowed(cfg, w), false, input.data.operationId);
     if (!challenge) return void res.status(403).json({ error: 'workload-not-authorized' });
     res.json(challenge);
   });
   if (ctx.workloadEvidence) {
     const journal = ctx.workloadEvidence;
-    const lookupInput = challengeInput.pick({ workload: true }).extend(statusArguments.shape).strict();
     router.post('/status-challenge', (req, res) => {
       res.set('Cache-Control', 'no-store');
       if (!loopback(req.socket.remoteAddress)) return void res.sendStatus(403);
-      const input = lookupInput.safeParse(req.body);
+      const input = statusChallengeInput.safeParse(req.body);
       const generation = ctx.reloadState?.().generation;
       if (!input.success || generation === undefined) return void res.sendStatus(400);
       // A challenge never looks up an execution, and cannot reveal whether it exists.
-      const digest = workloadArgumentsDigest({ executionId: input.data.executionId })!;
-      const challenge = proofs.issue(input.data.workload, digest, generation, w => allowed(ctx.config(), w), true);
+      const { workload, ...ref } = input.data;
+      const digest = workloadArgumentsDigest(ref)!;
+      const challenge = proofs.issue(workload, digest, generation, w => allowed(ctx.config(), w), true,
+        'operationId' in ref ? ref.operationId : undefined);
       if (!challenge) return void res.status(403).json({ error: 'workload-not-authorized' });
       res.json(challenge);
     });
@@ -242,9 +253,9 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
       if (!verified) return void res.status(403).json({ error: 'workload-not-authorized' });
       try {
         const { binding, challenge } = verified;
-        const evidence = journal.lookup(statusArguments.parse(input.data.arguments).executionId, {
-          domain: challenge.domain, tenant: binding.tenant, workload: binding.id, subject: binding.subject, operation: challenge.operation,
-        });
+        const ref = statusArguments.parse(input.data.arguments);
+        const owner = { domain: challenge.domain, tenant: binding.tenant, workload: binding.id, subject: binding.subject, operation: challenge.operation };
+        const evidence = 'operationId' in ref ? journal.lookupOperation(ref.operationId, owner) : journal.lookup(ref.executionId, owner);
         if (!evidence) return void res.status(404).json({ error: 'execution-not-found' });
         res.json(evidence);
       } catch {
@@ -279,6 +290,8 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     let intent: ReturnType<NonNullable<typeof journal>['begin']> | undefined;
     let attempted = false;
     let responseObserved = false;
+    let applicationFailure = false;
+    const admission: { result?: Exclude<ReturnType<WorkloadExecutionJournal['admit']>, { state: 'new' }> } = {};
     let evidenceUnavailable = false;
     try {
       const result = await scheduler.run(binding.tenant, until, controller.signal, () =>
@@ -286,19 +299,28 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
           const wire = JSON.parse(encoded);
           const args = registered.protocol === 'graphql' ? wire.variables : wire;
           if (registered.url !== challenge.target || workloadArgumentsDigest(args) !== challenge.argumentsDigest ||
-              (challenge.format === 2 && registered.protocol !== challenge.protocol) ||
+              (challenge.format !== 1 && registered.protocol !== challenge.protocol) ||
               (binding.format === 2 && binding.protocol === 'graphql' && hash(wire.query) !== binding.documentDigest)) {
             return 'workload-dispatch-mismatch';
           }
           const actual: ExecutionContext = { ...approved, target: { ...approved.target, serverId: registered.upstream.id, name: registered.operation },
             generation: ctx.reloadState?.().generation };
           if (!permit.consume(actual, controller.signal)) return 'workload-not-authorized';
-          if (!journal) return undefined;
+          if (!journal) return challenge.format === 4 ? 'workload-not-authorized' : undefined;
           try {
             const { revision } = trust.status();
             if (!revision) return 'workload-not-authorized';
-            intent = journal.begin({ protocol: registered.protocol, generation, revision, workload: binding.id,
-              domain: challenge.domain, tenant: binding.tenant, subject: binding.subject, operation: challenge.operation });
+            const evidenceIntent = { protocol: registered.protocol, generation, revision, workload: binding.id,
+              domain: challenge.domain, tenant: binding.tenant, subject: binding.subject, operation: challenge.operation };
+            if (challenge.format === 4) {
+              const result = journal.admit(evidenceIntent, { key: workloadOperationKey(evidenceIntent, challenge.operationId),
+                request: workloadOperationRequest(challenge) });
+              if (result.state !== 'new') {
+                admission.result = result;
+                return 'workload-admission-already-recorded';
+              }
+              intent = result.handle;
+            } else intent = journal.begin(evidenceIntent);
             journal.dispatchBoundary(intent);
           } catch {
             evidenceUnavailable = true;
@@ -306,11 +328,15 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
           }
           // Synchronous persistence can cross a security deadline. Re-check the live policy before sending bytes.
           return !controller.signal.aborted && permitted() ? undefined : 'workload-not-authorized';
-        }, controller.signal, state => { if (state === 'attempted') attempted = true; else responseObserved = true; }));
+        }, controller.signal, state => {
+          if (state === 'attempted') attempted = true;
+          else if (state === 'response-observed') responseObserved = true;
+          else applicationFailure = true;
+        }));
       const out = result.admitted ? result.value : undefined;
       const state = !attempted ? 'not-dispatched' : responseObserved ? 'upstream-response-observed' : 'outcome-unknown';
       if (journal && intent) {
-        try { journal.finish(intent, state, out?.success === true); }
+        try { journal.finish(intent, state, out?.success === true, applicationFailure); }
         catch { evidenceUnavailable = true; }
         if (!evidenceUnavailable && trust.workloadAuditConfigured) {
           // A checkpoint is a distinct assurance layer; failure leaves the recorded tail unsigned.
@@ -319,6 +345,16 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
         }
       }
       if (res.destroyed) return;
+      if (admission.result?.state === 'conflict') {
+        return void res.status(409).json({ error: 'workload-operation-conflict', retryable: false });
+      }
+      if (admission.result?.state === 'existing') {
+        const { status } = admission.result;
+        // Never replay the original remote operation or return historic business payload.
+        if (!permitted()) return void res.status(403).json({ error: 'workload-not-authorized' });
+        res.set('Sigilrail-Execution-Id', status.executionId);
+        return void res.status(202).json({ ...status, duplicate: true });
+      }
       if (intent) res.set('Sigilrail-Execution-Id', intent.executionId);
       const evidence = { executionId: intent?.executionId, state, retryable: false };
       if (evidenceUnavailable) return void res.status(503).json({
