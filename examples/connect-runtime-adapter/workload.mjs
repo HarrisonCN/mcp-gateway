@@ -6,9 +6,11 @@ import { hybridSign } from '../../dist/security/pq.js';
 import { protectedText } from '../../dist/security/trust-service-io.js';
 import { workloadArgumentsDigest, workloadProofBytes } from '../../dist/security/workload-proof.js';
 
-const [gateway, workload, audience, destination, keyFile, sku] = process.argv.slice(2);
-if (!gateway || !workload || !audience || !destination || !keyFile || !/^[A-Za-z0-9_-]{1,48}$/.test(sku ?? '')) {
-  throw new Error('Usage: workload.mjs GATEWAY_ORIGIN WORKLOAD AUDIENCE CONNECT_URL PRIVATE_KEY_FILE SKU');
+const [gateway, workload, audience, destination, keyFile, input, protocol, descriptorDigest] = process.argv.slice(2);
+if (!gateway || !workload || !audience || !destination || !keyFile || (protocol
+    ? !['connect', 'graphql'].includes(protocol) || !/^[a-f0-9]{64}$/.test(descriptorDigest ?? '') || !input || Buffer.byteLength(input) > 8192
+    : !/^[A-Za-z0-9_-]{1,48}$/.test(input ?? ''))) {
+  throw new Error('Usage: workload.mjs GATEWAY_ORIGIN WORKLOAD AUDIENCE TARGET_URL PRIVATE_KEY_FILE [SKU | ARGS_JSON PROTOCOL DESCRIPTOR_DIGEST]');
 }
 const endpoint = new URL(gateway);
 if (endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1' || endpoint.origin !== gateway) {
@@ -23,10 +25,14 @@ async function post(operation, body) {
   if (!response.ok) throw new Error('Gateway refused ' + operation + ' (' + response.status + ')');
   return response.json();
 }
-const args = { sku };
+const args = protocol ? JSON.parse(input) : { sku: input };
 const digest = workloadArgumentsDigest(args);
+if (!digest) throw new Error('Invalid bounded arguments');
 const challenge = await post('challenge', { workload, argumentsDigest: digest });
-if (challenge.format !== 1 || challenge.audience !== audience || challenge.workload !== workload ||
+const formatOK = protocol
+  ? challenge.format === 2 && challenge.protocol === protocol && challenge.descriptorDigest === descriptorDigest
+  : challenge.format === 1;
+if (!formatOK || challenge.audience !== audience || challenge.workload !== workload ||
     challenge.target !== destination || challenge.argumentsDigest !== digest || challenge.method !== 'POST' ||
     challenge.purpose !== 'workload-identity' || challenge.algorithm !== 'ed25519+ml-dsa-65' || challenge.expiresAt <= Date.now()) {
   throw new Error('Unexpected workload challenge');

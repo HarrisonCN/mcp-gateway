@@ -1,6 +1,8 @@
 import { callHookPlan } from '../gateway/hooks.js';
 import { authorize, clientPrincipal } from '../auth/authorizer.js';
 import { evaluatePolicy } from '../policy/tool-policy.js';
+import { hash } from '../security/witness-v2.js';
+import { ExecutionScheduler } from '../runtime/execution-scheduler.js';
 import { challengeInput, workloadArgumentsDigest, workloadCall, WorkloadProofs } from '../security/workload-proof.js';
 import type { WorkloadBinding } from '../security/runtime-trust.js';
 import type { FeatureContext } from '../gateway/features.js';
@@ -96,7 +98,40 @@ export type CallOutcome = { success: true; result: unknown; durationMs: number }
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
-type Gate = (upstream: Upstream, operation: string, url: string, serialized: string) => string | undefined;
+type Registered = { upstream: Upstream; operation: string; url: string; protocol: 'connect' | 'graphql';
+  encode: (args: Record<string, unknown>) => unknown; service?: string; rpc?: string; documentDigest?: string };
+type Gate = (operation: Registered, serialized: string) => string | undefined;
+const registryByConfig = new WeakMap<GatewayConfig, ReadonlyMap<string, Registered>>();
+
+/** The operator's normalized config owns registration. No request URLs or documents are registered. */
+function resolveOperation(cfg: GatewayConfig, tool: string): Registered | undefined {
+  let registry = registryByConfig.get(cfg);
+  if (!registry) {
+    const entries = new Map<string, Registered>();
+    for (const upstream of upstreams(cfg)) {
+      if (upstream.kind === 'graphql') {
+        for (const op of upstream.operations) {
+          const operationName = /^\s*(?:query|mutation|subscription)\s*([A-Za-z_]\w*)/.exec(op.document)?.[1];
+          entries.set(upstream.id + '.' + op.name, { upstream, operation: op.name, url: upstream.url,
+            protocol: 'graphql', documentDigest: hash(op.document),
+            encode: variables => ({ query: op.document, variables, operationName }) });
+        }
+      } else {
+        for (const m of upstream.methods) {
+          const endpoint = new URL(upstream.url);
+          const path = endpoint.pathname;
+          let end = path.length;
+          while (end > 0 && path.charCodeAt(end - 1) === 47) end--;
+          endpoint.pathname = path.slice(0, end) + '/' + m.service + '/' + m.method;
+          entries.set(upstream.id + '.' + m.name, { upstream, operation: m.name, url: endpoint.href,
+            protocol: 'connect', service: m.service, rpc: m.method, encode: args => args });
+        }
+      }
+    }
+    registryByConfig.set(cfg, registry = entries);
+  }
+  return registry.get(tool);
+}
 
 /** Call `<upstream>.<operation>`; `fetchImpl` is injectable for tests. */
 export async function callApiUpstream(cfg: GatewayConfig, tool: string, args: Record<string, unknown>, fetchImpl: typeof fetch = fetch): Promise<CallOutcome | undefined> {
@@ -105,34 +140,14 @@ export async function callApiUpstream(cfg: GatewayConfig, tool: string, args: Re
 
 async function invokeApiUpstream(cfg: GatewayConfig, tool: string, args: Record<string, unknown>, fetchImpl: typeof fetch,
   authorizeDispatch?: Gate, cancellation?: AbortSignal): Promise<CallOutcome | undefined> {
-  const dot = tool.indexOf('.');
-  const u = upstreams(cfg).find((x) => x.id === tool.slice(0, dot));
-  if (!u || dot < 0) return undefined;
-  const name = tool.slice(dot + 1);
+  const registered = resolveOperation(cfg, tool);
+  if (!registered) return undefined;
+  const { upstream: u, url } = registered;
   const t0 = Date.now();
   const fail = (code: string, message: string, details?: unknown): CallOutcome => ({ success: false, error: { code, message, ...(details === undefined ? {} : { details }) }, durationMs: Date.now() - t0 });
-  let url: string;
-  let body: unknown;
-  if (u.kind === 'graphql') {
-    const op = u.operations.find((o) => o.name === name);
-    if (!op) return undefined;
-    url = u.url;
-    body = { query: op.document, variables: args, operationName: /^\s*(?:query|mutation|subscription)\s*([A-Za-z_]\w*)/.exec(op.document)?.[1] };
-  } else {
-    const m = u.methods.find((x) => x.name === name);
-    if (!m) return undefined;
-    const endpoint = new URL(u.url);
-    const path = endpoint.pathname;
-    // Remove the suffix in one pass instead of searching with a backtracking expression.
-    let end = path.length;
-    while (end > 0 && path.charCodeAt(end - 1) === 47) end--;
-    endpoint.pathname = path.slice(0, end) + '/' + m.service + '/' + m.method;
-    url = endpoint.href;
-    body = args;
-  }
-  const serialized = JSON.stringify(body);
+  const serialized = JSON.stringify(registered.encode(args));
   if (Buffer.byteLength(serialized) > MAX_REQUEST_BYTES) return fail('request_too_large', 'API upstream request is too large');
-  const denied = authorizeDispatch?.(u, name, url, serialized);
+  const denied = authorizeDispatch?.(registered, serialized);
   if (denied) return fail('dispatch_denied', denied);
   let res: Response;
   const deadline = AbortSignal.timeout(u.timeoutMs);
@@ -169,7 +184,7 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
   const network = ctx.net;
   if (!trust?.workloadAudience || !network) return;
   const proofs = new WorkloadProofs(trust);
-  let inFlight = 0;
+  const scheduler = new ExecutionScheduler();
   const loopback = (address?: string) => address === '127.0.0.1' || address === '::ffff:127.0.0.1';
   const allowed = (cfg: GatewayConfig, bind: WorkloadBinding) => {
     // Don't claim compatibility with policies this first loopback adapter cannot yet evaluate.
@@ -181,10 +196,13 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     const modules = ctx.kernel?.();
     const plan = callHookPlan(cfg, id => modules?.find(module => module.id === id && module.state === 'failed')?.error);
     if (plan.closed.length || plan.hooks.some(hook => hook.before || hook.after)) return false;
-    const upstream = upstreams(cfg).find(u => u.id === bind.upstream);
-    return upstream?.kind === 'grpc' && upstream.destinationPolicy === 'loopback-only' &&
-      upstream.timeoutMs <= 10_000 && upstream.methods.some(m => m.name === bind.operation &&
-        m.service === bind.service && m.method === bind.method);
+    const registered = resolveOperation(cfg, bind.upstream + '.' + bind.operation);
+    if (!registered || registered.upstream.destinationPolicy !== 'loopback-only' || registered.upstream.timeoutMs > 10_000) return false;
+    if (bind.format === 2 && registered.url !== bind.target) return false;
+    if (bind.format === 2 && bind.protocol === 'graphql') {
+      return registered.protocol === 'graphql' && registered.documentDigest === bind.documentDigest;
+    }
+    return registered.protocol === 'connect' && registered.service === bind.service && registered.rpc === bind.method;
   };
   router.post('/challenge', (req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -203,7 +221,6 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     const input = workloadCall.safeParse(req.body);
     const generation = ctx.reloadState?.().generation;
     if (!input.success || generation === undefined) return void res.sendStatus(400);
-    if (inFlight >= 8) return void res.sendStatus(429);
     const cfg = ctx.config();
     const authenticated = proofs.verify(input.data, generation, w => allowed(cfg, w));
     if (!authenticated) return void res.status(403).json({ error: 'workload-not-authorized' });
@@ -211,7 +228,7 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     const params = input.data.arguments as Record<string, unknown>; // verified bounded JSON object
     const principal = clientPrincipal('workload:' + binding.id, { servers: [binding.upstream], tools: [binding.operation] });
     const approved = executionContext({ target: { principal: principal.id, serverId: binding.upstream,
-      name: binding.operation, kind: 'workload-connect' }, subject: binding.subject, tenant: binding.tenant, generation });
+      name: binding.operation, kind: challenge.format === 1 ? 'workload-connect' : 'workload-' + challenge.protocol }, subject: binding.subject, tenant: binding.tenant, generation });
     const permitted = () => ctx.config() === cfg && allowed(cfg, binding) && performance.now() < until &&
       !!trust.workloadKey(binding) &&
       !authorize(principal, { serverId: binding.upstream, name: binding.operation, kind: 'tool' }) &&
@@ -221,20 +238,27 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     const controller = new AbortController();
     const disconnected = () => { if (!res.writableFinished) controller.abort(); };
     res.once('close', disconnected);
-    inFlight++;
     try {
-      const out = await invokeApiUpstream(cfg, challenge.operation, params, network.fetch, (upstream, op, url, encoded) => {
-        if (url !== challenge.target || workloadArgumentsDigest(JSON.parse(encoded)) !== challenge.argumentsDigest) return 'workload-dispatch-mismatch';
-        const actual: ExecutionContext = { ...approved, target: { ...approved.target, serverId: upstream.id, name: op },
-          generation: ctx.reloadState?.().generation };
-        return permit.consume(actual, controller.signal) ? undefined : 'workload-not-authorized';
-      }, controller.signal);
+      const result = await scheduler.run(binding.tenant, until, controller.signal, () =>
+        invokeApiUpstream(cfg, challenge.operation, params, network.fetch, (registered, encoded) => {
+          const wire = JSON.parse(encoded);
+          const args = registered.protocol === 'graphql' ? wire.variables : wire;
+          if (registered.url !== challenge.target || workloadArgumentsDigest(args) !== challenge.argumentsDigest ||
+              (challenge.format === 2 && registered.protocol !== challenge.protocol) ||
+              (binding.format === 2 && binding.protocol === 'graphql' && hash(wire.query) !== binding.documentDigest)) {
+            return 'workload-dispatch-mismatch';
+          }
+          const actual: ExecutionContext = { ...approved, target: { ...approved.target, serverId: registered.upstream.id, name: registered.operation },
+            generation: ctx.reloadState?.().generation };
+          return permit.consume(actual, controller.signal) ? undefined : 'workload-not-authorized';
+        }, controller.signal));
       if (res.destroyed) return;
+      if (!result.admitted) return void res.sendStatus(result.reason === 'busy' ? 429 : 403);
+      const out = result.value;
       if (!out || (!out.success && out.error.code === 'dispatch_denied')) return void res.status(403).json({ error: 'workload-not-authorized' });
       if (!out.success) return void res.status(502).json({ error: 'workload-upstream-failed' });
       res.json({ success: true, result: out.result });
     } finally {
-      inFlight--;
       res.off('close', disconnected);
     }
   });
@@ -271,7 +295,7 @@ registerFeature({
       let out: CallOutcome | undefined;
       try {
         out = await invokeApiUpstream(cfg, b.tool, (b.arguments as Record<string, unknown>) ?? {}, ctx.net.fetch,
-          (upstream, operation) => {
+          ({ upstream, operation }) => {
             if (ctx.config().runtimeTrust) return 'API upstream has no witnessed runtime authorization';
             if (ctx.config() !== cfg) return 'API upstream configuration changed before dispatch';
             if (upstream.destinationPolicy === 'loopback-only' && principal.id === 'anonymous') return 'Controlled upstream requires authenticated operator';

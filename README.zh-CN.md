@@ -113,7 +113,7 @@ VIII.1 为直连的 REST 和 MCP 工具调用提供实验性运行时信任校�
 
 R1.1 提取共享派发检查，并加入可独立运行的非 MCP 示例。[架构与限制](docs/architecture/runtime-execution-r1.md)
 
-R1.2 加入实验性的见证工作负载 Connect 通道，只对配置的本机操作和资源开放。[范围与部署](docs/architecture/universal-runtime-r1-2.md)
+实验性工作负载运行时支持配置中的本机 Connect JSON 和 GraphQL 操作，发送前重新验证见证信任状态。[范围与部署](docs/architecture/unified-runtime-r1-3.md)
 
 [Phase II 设计与限制](docs/v18/security-trust-phase2.md) · [PQ TLS 配置](docs/guides/pq-tls.md) ·
 [PQ 身份](docs/guides/pq-identity.md) · [威胁模型](docs/security/threat-model.md)

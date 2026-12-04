@@ -14,12 +14,24 @@ type Reference = TrustSnapshot['keys'][number];
 const binding = z.object({ client: trustId.refine(x => x.startsWith('key:')), tenant: trustId.nullable(),
   subject: trustId, keyId: trustId, keyVersion: trustVersion }).strict();
 const operationPart = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
-const workload = z.object({
+const workloadFields = {
   id: trustId, tenant: trustId, subject: trustId, keyId: trustId, keyVersion: trustVersion,
   upstream: operationPart, operation: operationPart, target: z.url().max(512),
-  resource: z.object({ argument: operationPart, value: z.string().min(1).max(128) }).strict(),
+};
+const connectFields = {
   service: z.string().regex(/^[A-Za-z_][\w.]{0,127}$/), method: z.string().regex(/^[A-Za-z_]\w{0,63}$/),
-}).strict();
+};
+const capabilityFields = {
+  ...workloadFields, format: z.literal(2), capabilityVersion: trustVersion,
+  // Exact canonical object scope; every value, type, and field is inside the authorization boundary.
+  resource: z.object({ exactArgumentsDigest: digestHex }).strict(),
+};
+const workload = z.union([
+  z.object({ ...workloadFields, ...connectFields, format: z.undefined().optional(),
+    resource: z.object({ argument: operationPart, value: z.string().min(1).max(128) }).strict() }).strict(),
+  z.object({ ...capabilityFields, ...connectFields, protocol: z.literal('connect') }).strict(),
+  z.object({ ...capabilityFields, protocol: z.literal('graphql'), documentDigest: digestHex }).strict(),
+]);
 export type WorkloadBinding = Readonly<z.infer<typeof workload>>;
 const settings = z.object({ roots: witnessRoots, authority: localEndpoint, witness: localEndpoint,
   floorDb: trustPath, initialPin: terminalPin, maxAgeMs: z.number().int().min(3000).max(freshnessLifetimeMs),
@@ -98,7 +110,7 @@ export class RuntimeTrust {
   constructor(file: string) {
     this.#cfg = readSettings(file);
     withFloor(this.#cfg, false, () => undefined);
-    for (const w of this.#cfg.workloadIdentity?.bindings ?? []) this.#workloads.set(w.id, Object.freeze({ ...w, resource: Object.freeze(w.resource) }));
+    for (const w of this.#cfg.workloadIdentity?.bindings ?? []) this.#workloads.set(w.id, Object.freeze({ ...w, resource: Object.freeze(w.resource) } as WorkloadBinding));
     for (const b of this.#cfg.bindings) this.#bindings.set(JSON.stringify([b.client, b.tenant]), b);
   }
 

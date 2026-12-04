@@ -125,4 +125,4 @@ An opt-in experimental Gateway freshness gate covers direct REST/MCP tool calls;
 
 Non-MCP API upstream dispatch is refused in witnessed mode. The controlled adapter accepts only configured operations on literal IPv4 loopback; it is not an egress proxy for arbitrary hostnames. [R1 dispatch boundaries](docs/architecture/runtime-execution-r1.md)
 
-The experimental workload Connect route is separate from the admin API. It requires local bounded proof challenges, exact capability/resource binding and two signatures under a current witnessed key. [Workload security boundary](docs/architecture/universal-runtime-r1-2.md)
+The experimental workload route is separate from the admin API. Connect and GraphQL share local proof, bounded admission and live reauthorization before the network call. [Workload security boundary](docs/architecture/unified-runtime-r1-3.md)

@@ -1,3 +1,4 @@
+import { parseSignedJson } from '../transport/bounded-json.js';
 /**
  * Gateway bootstrap — wires together all subsystems
  */
@@ -540,7 +541,13 @@ export class Gateway {
     }
 
     if (runtimeTrust?.workloadAudience) {
-      this.app.use('/api/v1/workload/api-upstreams', express.json({ limit: 16 * 1024, inflate: false }));
+      this.app.use('/api/v1/workload/api-upstreams', express.raw({ type: 'application/json', limit: 16 * 1024, inflate: false }),
+        (req, res, next) => {
+          if (!Buffer.isBuffer(req.body)) return void res.sendStatus(415);
+          try { req.body = parseSignedJson(req.body); }
+          catch { return void res.status(400).json({ error: 'invalid-workload-json' }); }
+          next();
+        });
     }
     this.app.use((req, res, next) => this.jsonParser(req, res, next));
 
