@@ -15,6 +15,22 @@ the deadline, or any other check failing); 2 means the check runs could not be r
 the merge and before they tag, create the GitHub release or run `npm publish`; a refused gate stops the release with
 nothing published.
 
+## Check provenance
+
+Use the full 40-character commit SHA. A required success must come from the pinned SigilRail repository and
+GitHub Actions App, from the configured workflow ID and path, on a same-repository push to an allowed release
+branch. All required successes must share that branch, and the commit must still be reachable from it. The
+Actions job, its run and attempt, and the commit check run must agree on their authenticated
+identifiers and result. A job name, an unrelated GitHub App, and a manual or pull-request workflow alone cannot
+satisfy a required check. Information-only exemptions apply only to their configured workflow producers.
+
+The gate reads all pages of check runs, workflow runs, and matched jobs. It refuses incomplete, changing,
+duplicated, or over-budget evidence and rechecks the inventories before opening. It selects a rerun by its
+GitHub run and attempt, not timestamps provided by a check. A partial rerun may inherit unaffected prior jobs
+of the same run; it must still expose the current attempt's jobs. The GitHub token must have `actions: read`
+and `checks: read`. API requests have time and size limits. This proves CI provenance, not completion of
+the external gates A/B/C.
+
 ## Required checks
 
 Must exist on the release commit and conclude `success`:

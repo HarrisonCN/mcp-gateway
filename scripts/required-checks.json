@@ -30,5 +30,113 @@
     "maven-central",
     "Release bundle preparation",
     "Release bundle attestation"
-  ]
+  ],
+  "evidence": {
+    "repositoryId": 1190467787,
+    "branches": [
+      "main",
+      "lts/12.x",
+      "lts/10.x"
+    ],
+    "actionsApp": {
+      "id": 15368,
+      "slug": "github-actions",
+      "owner": "github"
+    },
+    "producers": [
+      {
+        "id": 253060381,
+        "path": ".github/workflows/ci.yml",
+        "checks": [
+          "Node 24",
+          "Supply chain (Trivy, SBOM)",
+          "Docs check",
+          "JS client (Node 20)",
+          "JS client (Node 22)",
+          "JS client (Node 24)",
+          "Kotlin client",
+          "MCP compat matrix",
+          "Multi-instance reliability (real Redis)",
+          "Upgrade + security regressions (real Redis)"
+        ]
+      },
+      {
+        "id": 379267074,
+        "path": ".github/workflows/codeql.yml",
+        "checks": [
+          "Analyze (javascript-typescript)"
+        ]
+      },
+      {
+        "id": 378659790,
+        "path": ".github/workflows/helm.yml",
+        "checks": [
+          "Lint and render chart"
+        ]
+      },
+      {
+        "id": 380684863,
+        "path": ".github/workflows/perf.yml",
+        "checks": [
+          "Load + faults (Node 24)"
+        ],
+        "informational": [
+          "Module cost report"
+        ]
+      },
+      {
+        "id": 380777628,
+        "path": ".github/workflows/deploy-examples.yml",
+        "checks": [
+          "Compose example boots",
+          "Kubernetes and Helm examples boot (kind)"
+        ]
+      },
+      {
+        "id": 379268182,
+        "path": ".github/workflows/scorecard.yml",
+        "informational": [
+          "Scorecard analysis"
+        ]
+      },
+      {
+        "id": 377371275,
+        "path": ".github/workflows/pages.yml",
+        "informational": [
+          "Build site",
+          "Deploy"
+        ]
+      },
+      {
+        "id": 377060164,
+        "path": ".github/workflows/release.yml",
+        "informational": [
+          "assets"
+        ]
+      },
+      {
+        "id": 377253467,
+        "path": ".github/workflows/docker.yml",
+        "informational": [
+          "image"
+        ]
+      },
+      {
+        "id": 377703984,
+        "path": ".github/workflows/clients-publish.yml",
+        "informational": [
+          "npm",
+          "maven-central"
+        ]
+      },
+      {
+        "id": 441050090,
+        "path": ".github/workflows/release-bundle.yml",
+        "informational": [
+          "Release bundle preparation",
+          "Release bundle attestation"
+        ]
+      }
+    ]
+  }
 }
