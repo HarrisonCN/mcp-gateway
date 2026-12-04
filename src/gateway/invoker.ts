@@ -1,3 +1,4 @@
+import { dispatchRefusal, executionContext, targetMatches, type ExecutionContext } from '../runtime/execution.js';
 /**
  * The one place every upstream call goes through, for both the REST API and
  * the `/mcp` endpoint: tool calls, `resources/read` and `prompts/get`.
@@ -113,6 +114,8 @@ export interface InvokeContext {
    * tool, approved business arguments, credential target). The upstream send refuses a call that differs from it.
    */
   snapshot?: FinalCallSnapshot;
+  /** Final execution metadata, written only by the invoker after authorization. */
+  execution?: ExecutionContext;
   /** Set by the invoker (13.1.3): argument names the credential injection added, and the server they belong to. */
   injected?: { target: string; arguments: readonly string[] };
   /** 14.8.0: time the HTTP layer spent authenticating this request (ms), for the call trace. */
@@ -313,6 +316,12 @@ export class ToolInvoker {
     const id = ctx.identity;
     if (!id || (!id.actors.length && !id.origin)) return {};
     return { actor: actorOf(id), chain: id.origin ? [...id.chain, id.origin] : id.chain };
+  }
+
+  private executionCandidate(ctx: InvokeContext): ExecutionContext {
+    return { target: { serverId: ctx.serverId, name: ctx.name, kind: ctx.kind, principal: ctx.principal?.id },
+      subject: ctx.identity?.subject, tenant: this.tenantOf(ctx), delegation: ctx.identity?.actors ?? [],
+      generation: callGeneration.getStore()?.id };
   }
 
   private runtimeTrustDecision(ctx: InvokeContext) {
@@ -744,8 +753,9 @@ export class ToolInvoker {
     const generation = callGeneration.getStore()?.id;
     const snapshot = makeSnapshot({ principal: ctx.principal.id, subject: identity.subject, actors: identity.actors, serverId: sendCtx.serverId, requestedServer: ctx.serverId, tool: sendCtx.name, kind: sendCtx.kind, args: sendCtx.params, ...(generation !== undefined ? { generation } : {}) });
     if (generation !== undefined) span.setAttribute('mcp.config.generation', generation);
-    if (pre) pre = { route: pre.route, ctx: { ...pre.ctx, snapshot } };
-    else ctx = { ...ctx, snapshot };
+    const execution = executionContext(this.executionCandidate(sendCtx));
+    if (pre) pre = { route: pre.route, ctx: { ...pre.ctx, snapshot, execution } };
+    else ctx = { ...ctx, snapshot, execution };
     span.setAttribute('mcp.final.server', snapshot.serverId);
     clock.note('route', snapshot.serverId === ctx.serverId ? snapshot.serverId : `${ctx.serverId} → ${snapshot.serverId}${pre ? ` (split ${pre.route.split})` : ''}`);
     clock.lap('routing');
@@ -919,7 +929,7 @@ export class ToolInvoker {
   private send(ctx: InvokeContext, target: string): Promise<ProxyResponse> {
     // 13.1: the target is frozen by the final authorization; anything that changed it afterwards is refused.
     const t = ctx.authorizedTarget;
-    if (!t || t.serverId !== ctx.serverId || t.name !== ctx.name || t.kind !== ctx.kind || t.principal !== ctx.principal?.id) {
+    if (!targetMatches(t, { serverId: ctx.serverId, name: ctx.name, kind: ctx.kind, principal: ctx.principal?.id })) {
       this.rerouteDenials++;
       const message = `Call target changed after final authorization (authorized ${t ? `${t.serverId}/${t.name}` : 'nothing'}, sending ${ctx.serverId}/${ctx.name}): refused`;
       logger.error(`audit: ${message} for ${ctx.principal?.id}`);
@@ -940,17 +950,28 @@ export class ToolInvoker {
       return Promise.resolve(markTransportFailure({ success: false, durationMs: 0, error: { code: ERR_NOT_CONNECTED, message: `Server "${ctx.serverId}" not found`, data: { reason: 'not-committed' } } }, 'not-connected', 'not-sent'));
     }
     // 13.2.0: the session opened with the server config of the call's generation (never one of another generation).
-    const checkTrust = () => {
+    const checkDispatch = () => {
+      const mismatch = dispatchRefusal(ctx.execution, this.executionCandidate(ctx), ctx.signal);
+      if (mismatch) return { code: ERR_FORBIDDEN_TARGET, message: 'Execution differs from its final authorization', data: { decision: 'snapshot-mismatch', reason: mismatch } };
       const decision = this.runtimeTrustDecision(ctx);
       return decision ? { code: ERR_POLICY_DENIED, message: 'Runtime trust refused upstream dispatch', data: { decision } } : undefined;
     };
-    const beforeDispatch = ctx.kind === 'tool' && this.deps.runtimeTrust ? checkTrust : undefined;
-    const failure = beforeDispatch?.();
+    if (ctx.signal?.aborted) return Promise.resolve(requestCancelled(0));
+    const failure = checkDispatch();
     if (failure) return Promise.resolve({ success: false, durationMs: 0, error: failure });
+    // The semaphore can suspend execution. Recheck live authority after it grants the slot.
+    const beforeDispatch = () => {
+      if (ctx.snapshot) {
+        const why = snapshotMismatch(ctx.snapshot, { serverId: ctx.serverId, name: ctx.name, kind: ctx.kind,
+          principal: ctx.principal?.id, params: ctx.params, generation: callGeneration.getStore()?.id }, ctx.injected);
+        if (why) return { code: ERR_FORBIDDEN_TARGET, message: 'Execution changed while queued', data: { decision: 'snapshot-mismatch', reason: why } };
+      }
+      return checkDispatch();
+    };
     const configKey = this.deps.serverKey?.(target);
     return ctx.kind === 'tool'
       ? this.deps.proxy.callTool(target, ctx.name, ctx.params, ctx.timeoutMs, { signal: ctx.signal, onProgress: ctx.onProgress, caller: ctx.caller, meta: ctx.meta, configKey, beforeDispatch })
-      : this.deps.proxy.request(target, ctx.method, ctx.meta ? { ...ctx.params, _meta: { ...((ctx.params._meta as Record<string, unknown>) ?? {}), ...ctx.meta } } : ctx.params, ctx.timeoutMs, { signal: ctx.signal, caller: ctx.caller, configKey });
+      : this.deps.proxy.request(target, ctx.method, ctx.meta ? { ...ctx.params, _meta: { ...((ctx.params._meta as Record<string, unknown>) ?? {}), ...ctx.meta } } : ctx.params, ctx.timeoutMs, { signal: ctx.signal, caller: ctx.caller, configKey, beforeDispatch });
   }
 
   /** One upstream call, spread over replicas and failed over when the server has `replicas:`. */

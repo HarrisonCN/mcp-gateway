@@ -14,6 +14,8 @@
  * @module config/v13-schema
  */
 
+import { z } from 'zod';
+import { ApiUpstreamsSchema } from '../features/schemas/api-upstreams.js';
 import { buildV12ConfigSchema } from './v12.js';
 
 const V13_BASE = 'https://github.com/HarrisonCN/mcp-gateway/blob/main/schema/v13/';
@@ -47,6 +49,12 @@ export function buildV13ConfigSchema(): Record<string, unknown> {
       { if: { required: ['allowInline'] }, then: { required: ['module', 'runtime'], properties: { runtime: { const: 'inline' } } } },
     ];
   }
+
+  const { $schema: _apiDialect, ...apiUpstreams } = z.toJSONSchema(ApiUpstreamsSchema, { target: 'draft-07', io: 'input' });
+  s.properties.features.properties.apiUpstreams = {
+    ...apiUpstreams,
+    description: 'Operator-configured GraphQL or Connect JSON operations. Loopback-only requires literal 127.0.0.1 and refuses authority override headers at runtime.',
+  };
 
   s.properties.runtimeTrust = {
     type: 'object', additionalProperties: false, required: ['settingsFile'],

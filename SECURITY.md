@@ -122,3 +122,5 @@ bypasses, cross-session data leaks, request smuggling between sessions) are very
 The development branch contains an experimental independent hybrid witness with a separate recovery boundary. [Phase VII security boundaries](docs/v18/security-distributed-trust-phase7.md)
 
 An opt-in experimental Gateway freshness gate covers direct REST/MCP tool calls; it does not prove private key possession or revoke previously dispatched side effects. [Phase VIII.1 security boundaries](docs/v18/security-runtime-enforcement-phase8.md)
+
+Non-MCP API upstream dispatch is refused in witnessed mode. The controlled adapter accepts only configured operations on literal IPv4 loopback; it is not an egress proxy for arbitrary hostnames. [R1 dispatch boundaries](docs/architecture/runtime-execution-r1.md)

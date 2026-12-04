@@ -62,7 +62,7 @@ describe.skipIf(process.platform === 'win32')('Phase VIII runtime witness enforc
     expect(register.revision).toBe(2);
 
     const r = upstream = await startStreamableHttpServer();
-    const key = randomBytes(32).toString('hex'), otherKey = randomBytes(32).toString('hex');
+    const key = randomBytes(32).toString('hex'), otherKey = randomBytes(32).toString('hex'), adminKey = randomBytes(32).toString('hex');
     const headers = { 'content-type': 'application/json', authorization: 'Bearer ' + key };
     const replicas = await Promise.all([1, 2].map(async n => {
       const dir = f.directory('replica-' + n), settingsFile = join(dir, 'trust.json'), configFile = join(dir, 'gateway.json');
@@ -73,12 +73,14 @@ describe.skipIf(process.platform === 'win32')('Phase VIII runtime witness enforc
           { client: 'key:unbound', tenant: 'other', subject: target.subject, keyId: target.keyId, keyVersion: 1 }] });
       expect(cli('pq', 'trust', 'init-runtime', settingsFile, '--json')).toEqual({ ok: true, revision: 1 });
       seal(configFile, { version: 13, host: '127.0.0.1', port: p, logLevel: 'error', monitor: { requestLog: false },
-        auth: { strategy: 'api-key', apiKeys: [{ name: 'integration', key }, { name: 'unbound', key: otherKey }] },
+        auth: { strategy: 'api-key', apiKeys: [{ name: 'integration', key }, { name: 'unbound', key: otherKey }, { name: 'operator', key: adminKey }] },
         runtimeTrust: { settingsFile }, tenants: [
           { id: 'team', servers: ['target'], members: [{ client: 'key:integration', role: 'admin' }] },
           { id: 'other', servers: ['target'], members: [{ client: 'key:unbound', role: 'admin' }] },
         ], servers: [{ id: 'target', name: 'target', transport: 'streamable-http', url: r.url, maxConcurrency: 1 }],
-        cache: { rules: [{ tools: ['echo'], ttlSeconds: 60, scope: 'shared' }] } });
+        cache: { rules: [{ tools: ['echo'], ttlSeconds: 60, scope: 'shared' }] },
+        features: { apiUpstreams: [{ id: 'alternate', kind: 'grpc', url: new URL(r.url).origin, destinationPolicy: 'loopback-only',
+          methods: [{ name: 'lookup', service: 'example.Inventory', method: 'Lookup' }] }] } });
       const boot = async () => {
         const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'start', '--no-watch', '--config', configFile], { stdio: ['ignore', 'ignore', 'pipe'] });
         children.push(child);
@@ -104,6 +106,14 @@ describe.skipIf(process.platform === 'win32')('Phase VIII runtime witness enforc
     expect(activate.revision).toBe(3);
     await Promise.all(replicas.map(x => until(() => rest(x.base), x => x.ok)));
     expect((await rest(replicas[0]!.base, otherKey)).ok).toBe(false);
+    const beforeAlternative = r.seenHeaders.length;
+    const alternative = await fetch(replicas[0]!.base + '/api/v1/admin/api-upstreams/call', {
+      method: 'POST', headers: { ...headers, authorization: 'Bearer ' + adminKey },
+      body: JSON.stringify({ tool: 'alternate.lookup', arguments: {} }),
+    });
+    expect(alternative.status).toBe(403);
+    expect(await alternative.text()).toContain('Strict runtime trust does not authorize API upstream dispatch');
+    expect(r.seenHeaders.length).toBe(beforeAlternative);
 
     const rpc = (session: string | null, message: Record<string, unknown>) => fetch(replicas[1]!.base + '/mcp', {
       method: 'POST', headers: { ...headers, accept: 'application/json, text/event-stream', ...(session ? { 'mcp-session-id': session } : {}) },
