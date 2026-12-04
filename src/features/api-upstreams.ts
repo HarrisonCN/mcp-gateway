@@ -3,7 +3,8 @@ import { authorize, clientPrincipal } from '../auth/authorizer.js';
 import { evaluatePolicy } from '../policy/tool-policy.js';
 import { hash } from '../security/witness-v2.js';
 import { ExecutionScheduler } from '../runtime/execution-scheduler.js';
-import { EMPTY_EXECUTION_OBSERVATION, executionOutcome, recordExecutionObservation, type ExecutionObservationEvent } from '../runtime/execution-observation.js';
+import type { ExecutionObservationEvent } from '../runtime/execution-observation.js';
+import { settleWorkloadExecution } from '../runtime/workload-execution.js';
 import { challengeInput, statusArguments, statusChallengeInput, workloadArgumentsDigest, workloadCall, workloadOperationRequest, WorkloadProofs } from '../security/workload-proof.js';
 import { WorkloadAuditAdmissionRefused, workloadOperationKey, type WorkloadExecutionJournal } from '../security/workload-execution-journal.js';
 import { executionAdmissionReceiptDigest } from '../security/execution-admission.js';
@@ -423,7 +424,6 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
     res.once('close', disconnected);
     const journal = ctx.workloadEvidence;
     let intent: ReturnType<NonNullable<typeof journal>['begin']> | undefined;
-    let observation = EMPTY_EXECUTION_OBSERVATION;
     const admission: { result?: Exclude<ReturnType<WorkloadExecutionJournal['admit']>, { state: 'new' }> } = {};
     let evidenceUnavailable = false;
     let auditUnavailable = false;
@@ -505,8 +505,15 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
         } finally { admitting = false; }
       } : undefined;
     try {
-      const result = await scheduler.run(binding.tenant, until, controller.signal, () =>
-        invokeApiUpstream(cfg, challenge.operation, params, network.fetch, (registered, encoded) => {
+      const settled = await settleWorkloadExecution({
+        scheduler, tenant: binding.tenant, until, signal: controller.signal,
+        evidence: journal ? {
+          journal, intent: () => intent, persistenceFailed: () => evidenceUnavailable,
+          checkpoint: trust.workloadAuditConfigured ? {
+            sign: head => trust.signWorkloadCheckpoint(head), note: state => ctx.noteWorkloadSigning?.(state),
+          } : undefined,
+        } : undefined,
+        dispatch: observe => invokeApiUpstream(cfg, challenge.operation, params, network.fetch, (registered, encoded) => {
           if (!targetMatches(registered, encoded)) return 'workload-dispatch-mismatch';
           const actual: ExecutionContext = { ...approved, target: { ...approved.target, serverId: registered.upstream.id, name: registered.operation },
             generation: ctx.reloadState?.().generation };
@@ -534,20 +541,11 @@ function mountWorkload(router: Router, ctx: FeatureContext) {
           }
           // No asynchronous gap after final policy, trust and audit checks.
           return !controller.signal.aborted && permitted() ? undefined : 'workload-not-authorized';
-        }, controller.signal, event => {
-          observation = recordExecutionObservation(observation, event);
-        }, prepareIndependent));
-      const out = result.admitted ? result.value : undefined;
-      const { state, applicationObservation, externalOutcome } = executionOutcome(observation);
-      if (journal && intent) {
-        try { journal.finish(intent, state, out?.success === true, applicationObservation ?? false); }
-        catch { evidenceUnavailable = true; }
-        if (!evidenceUnavailable && trust.workloadAuditConfigured) {
-          // A checkpoint is a distinct assurance layer; failure leaves the recorded tail unsigned.
-          try { const state = journal.checkpoint(head => trust.signWorkloadCheckpoint(head)); ctx.noteWorkloadSigning?.(state); }
-          catch { ctx.noteWorkloadSigning?.('error'); }
-        }
-      }
+        }, controller.signal, observe, prepareIndependent),
+      });
+      const { admission: result, output: out, observation } = settled;
+      const { state, applicationObservation, externalOutcome } = settled.outcome;
+      evidenceUnavailable = settled.evidenceUnavailable;
       if (res.destroyed) return;
       if (independentFailure) {
         if (independentFailure === 'conflict') return void res.status(409).json({ error: 'workload-operation-conflict', retryable: false });

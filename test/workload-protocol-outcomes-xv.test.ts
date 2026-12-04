@@ -7,6 +7,7 @@ import { loadConfig } from '../src/config/loader.js';
 import { Gateway } from '../src/gateway/index.js';
 import { hybridSign } from '../src/security/pq.js';
 import { hash, verifyPublication } from '../src/security/witness-v2.js';
+import { WorkloadExecutionJournal } from '../src/security/workload-execution-journal.js';
 import { workloadArgumentsDigest, workloadProofBytes } from '../src/security/workload-proof.js';
 import { cli, deployment, port, seal } from './helpers/witness-deployment.js';
 
@@ -92,6 +93,7 @@ describe.skipIf(process.platform === 'win32')('R1.4.5 real witnessed GraphQL and
     const gPort = await port(), base = 'http://127.0.0.1:' + gPort;
     const directory = f.directory('runtime-protocol-outcomes');
     const settings = join(directory, 'settings.json'), gConfig = join(directory, 'gateway.json');
+    const journalFile = join(directory, 'execution.sqlite');
     const document = 'query Outcome($requestCase: String!) { value(requestCase: $requestCase) }';
     seal(settings, {
       roots: f.roots, authority: f.endpoints.read, witness: f.endpoints.wread, floorDb: join(directory, 'floor.sqlite'),
@@ -107,7 +109,7 @@ describe.skipIf(process.platform === 'win32')('R1.4.5 real witnessed GraphQL and
     });
     expect(cli('pq', 'trust', 'init-runtime', settings)).toMatchObject({ ok: true, revision: 3 });
     seal(gConfig, { version: 13, port: gPort, host: '127.0.0.1', logLevel: 'error', servers: [],
-      auth: { strategy: 'api-key', apiKeys: [randomBytes(32).toString('hex')] }, runtimeTrust: { settingsFile: settings },
+      auth: { strategy: 'api-key', apiKeys: [randomBytes(32).toString('hex')] }, runtimeTrust: { settingsFile: settings, workloadEvidenceFile: journalFile },
       features: { apiUpstreams: [
         { id: 'testgql', kind: 'graphql', url: origin + '/graphql', timeoutMs: 2000, destinationPolicy: 'loopback-only',
           operations: [{ name: 'lookup', document }] },
@@ -127,6 +129,9 @@ describe.skipIf(process.platform === 'win32')('R1.4.5 real witnessed GraphQL and
       await sleep(100);
     } while (performance.now() < readyBy);
     expect(ready).toBe(true);
+    const journal = new WorkloadExecutionJournal(journalFile);
+    expect(journal.exportLocal().entries).toHaveLength(0);
+    const finished = new Map<string, { success: boolean; application?: string }>();
     let at = 0;
     for (const [id, reply] of Object.entries(replies)) {
       if (at++ % 5 === 0) await sleep(1100); // Keep the proof and endpoint admission budgets out of classification assertions.
@@ -138,6 +143,9 @@ describe.skipIf(process.platform === 'win32')('R1.4.5 real witnessed GraphQL and
         signature: hybridSign(f.regKey.privateKey, workloadProofBytes(claim), 'native') });
       const value = await returned.json();
       expect(returned.status, id).toBe(reply.success === undefined ? 502 : 200);
+      const executionId = returned.headers.get('sigilrail-execution-id');
+      expect(executionId, id).toBeTruthy();
+      finished.set(executionId!, { success: reply.success !== undefined, application: value.applicationObservation });
       if (reply.success !== undefined) expect(value).toMatchObject({ success: true, result: reply.success });
       else {
         expect(value).toMatchObject({ retryable: false, state: 'upstream-response-observed' });
@@ -145,5 +153,21 @@ describe.skipIf(process.platform === 'win32')('R1.4.5 real witnessed GraphQL and
       }
     }
     expect(calls).toEqual(Object.keys(replies));
+    // The strictly authenticated adapter response is mapped only after the actual durable settlement.
+    const { entries, checkpoints, verification } = journal.exportLocal();
+    expect(entries).toHaveLength(finished.size * 3);
+    expect(verification.verifiedThrough).toBe(finished.size * 3);
+    expect(checkpoints).toHaveLength(0); // This fixture does not install an audit signer.
+    for (let i = 0; i < entries.length; i += 3) {
+      const trio = entries.slice(i, i + 3).map(e => e.payload);
+      expect(trio.map(p => p.type)).toEqual(['intent', 'dispatch-boundary', 'outcome']);
+      const outcome = trio[2]!;
+      if (outcome.type !== 'outcome') throw new Error('Missing durable outcome');
+      const observed = finished.get(outcome.executionId);
+      expect(observed).toBeDefined();
+      expect(trio.every(p => p.executionId === outcome.executionId)).toBe(true);
+      expect(outcome).toMatchObject({ state: 'upstream-response-observed', success: observed!.success });
+      expect('application' in outcome ? outcome.application : undefined).toBe(observed!.application);
+    }
   }, 50_000);
 });
