@@ -2,12 +2,14 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { exportDetachedAdmissionV2Segment, openDetachedAdmissionV2History } from '../src/security/execution-admission-v2-archive.js';
 import { loadSqlite } from '../src/monitor/audit.js';
 import { activateExecutionAdmissionV2Archive, ADMISSION_SEGMENT_CAPACITY, migrateExecutionAdmissionV2, openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
 import { executionAdmissionOwner, executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission } from '../src/security/execution-admission.js';
 import { claimExecutionAdmission, lookupExecutionAdmission, startExecutionAdmissionService } from '../src/security/execution-admission-service.js';
+import { ADMISSION_ANCHOR_BATCH, bindExecutionAdmissionRecoveryAnchor, initializeExecutionAdmissionRecoveryAnchor, startExecutionAdmissionRecoveryAnchor } from '../src/security/execution-admission-recovery-anchor.js';
 import { hybridKeygen } from '../src/security/pq.js';
 import { hash } from '../src/security/witness-v2.js';
 import { cli, localCert, port, seal, sha } from './helpers/witness-deployment.js';
@@ -18,6 +20,7 @@ it.skipIf(process.platform === 'win32')('qualifies physically detached signed V2
     const custody = join(dir, 'custody');
     mkdirSync(custody, { mode: 0o700 });
     let server: Awaited<ReturnType<typeof startExecutionAdmissionService>> | undefined;
+    let anchorServer: Awaited<ReturnType<typeof startExecutionAdmissionRecoveryAnchor>> | undefined;
     let writer: ReturnType<typeof openExecutionAdmissionV2> | undefined;
     const stop = async () => {
       if (!server) return;
@@ -153,5 +156,72 @@ it.skipIf(process.platform === 'win32')('qualifies physically detached signed V2
       await stop();
       server = await startExecutionAdmissionService(serviceFile);
       expect(await lookupExecutionAdmission(readerFile, executionAdmissionOwner(successorTail))).toMatchObject({ payload: { sequence: 1027 } });
-    } finally { writer?.close(); await stop(); rmSync(dir, { recursive: true, force: true }); }
-  }, 120_000); // Native signatures and durable SQLite under full-suite CI contention.
+      await stop();
+
+      // Bootstrap the independent custodian from the exact V2 genesis. The operator advances real
+      // signed receipts reconstructed from both detached files and the active SQLite tail.
+      const anchorKey = hybridKeygen('ml-dsa-65', 'native'), anchorDir = join(custody, 'independent');
+      mkdirSync(anchorDir, { mode: 0o700 });
+      const anchorPort = await port(), anchorTls = localCert(anchorDir);
+      const genesisPath = join(anchorDir, 'genesis.json'), keyPath = join(anchorDir, 'key.json');
+      seal(genesisPath, firstReceipt); seal(keyPath, anchorKey.privateKey);
+      const anchorConfig = join(anchorDir, 'anchor.json');
+      const pin = { anchorId: 'independent-recovery', anchorPublicKey: anchorKey.publicKey, admission: roots,
+        scopes: [scope], migrationFloor, migrationDigest: migration.migrationDigest,
+        genesis: { sequence: 2, digest: executionAdmissionReceiptDigest(firstReceipt) } };
+      const aRead = randomBytes(32).toString('base64url'), aWrite = randomBytes(32).toString('base64url');
+      seal(anchorConfig, { pin, db: join(anchorDir, 'anchor.db'), signingKeyFile: keyPath, genesisReceiptFile: genesisPath,
+        port: anchorPort, tls: anchorTls, readTokenSha256: sha(aRead), submitTokenSha256: sha(aWrite) });
+      initializeExecutionAdmissionRecoveryAnchor(anchorConfig);
+      anchorServer = await startExecutionAdmissionRecoveryAnchor(anchorConfig);
+      const anchorProfile = (role: string, credential: string) => {
+        const profile = join(dir, 'anchor-' + role + '.json'), tokenFile = join(dir, 'anchor-' + role + '-token');
+        writeFileSync(tokenFile, credential, { mode: 0o600 });
+        seal(profile, { pin, endpoint: { port: anchorPort, caFile: anchorTls.certFile, tokenFile } });
+        return profile;
+      };
+      const readerProfile = anchorProfile('read', aRead), submitProfile = anchorProfile('write', aWrite);
+      const successorConfig = { ...config, db: successor, archivePins: pins, retainedFloor };
+      const anchorClient = bindExecutionAdmissionRecoveryAnchor(readerProfile, submitProfile, successorConfig, servicePort);
+      writer = openExecutionAdmissionV2(successorConfig, key.privateKey);
+      let head = anchorClient.genesis;
+      for (let batch = 0; head.sequence < 1026; batch++) {
+        const { receipts } = writer.recoveryHistory(head, ADMISSION_ANCHOR_BATCH);
+        expect(receipts.length).toBeGreaterThan(0);
+        const { payload } = await anchorClient.advance(head, receipts);
+        expect(payload.floor.sequence).toBe(head.sequence + receipts.length);
+        head = payload.floor;
+        if (batch % 4 === 3) await sleep(1050);
+      }
+      expect(head).toEqual(retainedFloor);
+      expect(writer.recoveryHistory(head, 1).head.sequence).toBe(1027);
+      writer.close(); writer = undefined;
+      const staleSuccessor = join(dir, 'before-independent-activation.db');
+      copyFileSync(successor, staleSuccessor);
+      const anchoredService = { ...base, db: successor, retainedReceiptFile, v2: { ...v2,
+        recoveryAnchor: { readerProfile, submitProfile } } };
+      seal(serviceFile, anchoredService);
+      server = await startExecutionAdmissionService(serviceFile);
+      expect((await anchorClient.head()).payload.floor.sequence).toBe(1027); // bounded catch-up at startup
+      expect(await claimExecutionAdmission(writerFile, { ...middleClause, executionId: randomUUID() }))
+        .toEqual({ receipt: middleReceipt, disposition: 'historical' });
+      await expect(claimExecutionAdmission(writerFile, { ...middleClause, requestDigest: hash('different') })).rejects.toThrow();
+      expect((await anchorClient.head()).payload.floor.sequence).toBe(1027);
+      const strict = await claimExecutionAdmission(writerFile, claim(ADMISSION_SEGMENT_CAPACITY * 2 + 3));
+      expect(strict.disposition).toBe('new');
+      expect((await anchorClient.head()).payload.floor).toEqual({ sequence: 1028, digest: executionAdmissionReceiptDigest(strict.receipt) });
+      await stop();
+      // The reverted active SQLite copy is structurally valid but behind the surviving independent anchor.
+      copyFileSync(staleSuccessor, successor);
+      await expect(startExecutionAdmissionService(serviceFile)).rejects.toThrow('not in verified history');
+    } finally {
+      writer?.close();
+      await stop();
+      if (anchorServer) {
+        const closing = anchorServer;
+        closing.closeAllConnections();
+        await new Promise<void>(resolve => closing.close(() => resolve()));
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 180_000); // Includes a rate-limited independently persisted replay of two full physical segments.

@@ -7,14 +7,14 @@ import { z } from 'zod';
 import { loadSqlite } from '../monitor/audit.js';
 import { databasePath, requireRollbackJournal } from './durable-trust.js';
 import {
-  admissionScopeAllowed, executionAdmissionFloor, executionAdmissionFloorV2, executionAdmissionNonce, executionAdmissionReceiptDigest,
+  admissionScopeAllowed, admissionV1Root, executionAdmissionFloor, executionAdmissionFloorV2, executionAdmissionNonce, executionAdmissionReceiptDigest,
   executionAdmissionScope, MAX_V2_ADMISSIONS, verifyExecutionAdmissionReceipt,
   type ExecutionAdmissionFloor, type ExecutionAdmissionReceipt, type ExecutionAdmissionStore,
 } from './execution-admission.js';
 import { canonical, parseHybridPrivateKey } from './pq-documents.js';
 import { ed25519PublicKey, hybridSign, hybridVerify, parseMlDsaKey, type HybridPublicKey } from './pq.js';
-import { bearerMatches, boundedBody, listenLocal, localEndpoint, protectedText, serverLimits, servicePort, serviceTls,
-  tlsOptions, TrustHttpError, trustPath, trustRequest, trustResponse } from './trust-service-io.js';
+import { bearerMatches, bindTrustRequest, boundedBody, listenLocal, localEndpoint, protectedText, serverLimits, servicePort, serviceTls,
+  tlsOptions, TrustHttpError, trustPath, trustResponse } from './trust-service-io.js';
 import { trustId, trustTime } from './trust-store.js';
 import { digestHex, hash } from './witness-v2.js';
 
@@ -279,21 +279,44 @@ function verifiedResponse(input: unknown, pin: Pin, nonce: string, kind: 'head' 
 }
 function clientOf(file: string) {
   const { endpoint, pin } = clientSchema.parse(JSON.parse(protectedText(file, REQUEST_BYTES, true)));
-  return { endpoint, pin: pinOf(pin), nonce: randomBytes(32).toString('base64url') };
+  return { pin: pinOf(pin), transport: bindTrustRequest(endpoint) };
 }
-
-/** Supplying a previously retained independent floor detects server rollback below that floor. */
-export async function fetchExecutionAdmissionRecoveryAnchor(file: string, retained?: ExecutionAdmissionFloor) {
-  const { endpoint, pin, nonce } = clientOf(file);
+type Client = ReturnType<typeof clientOf>;
+async function headAt({ pin, transport }: Client, retained?: ExecutionAdmissionFloor) {
+  const nonce = randomBytes(32).toString('base64url');
   const req = headRequest.parse({ nonce, retained });
-  return verifiedResponse(await trustRequest(endpoint, '/v1/head', 8192, req), pin, nonce, 'head',
+  return verifiedResponse(await transport.call('/v1/head', 8192, req), pin, nonce, 'head',
     requestDigest('head', req.retained), req.retained ?? pin.genesis);
 }
 
-export async function advanceExecutionAdmissionRecoveryAnchor(file: string, expected: ExecutionAdmissionFloor, receipts: unknown[]) {
-  const { endpoint, pin, nonce } = clientOf(file);
+async function advanceAt({ pin, transport }: Client, expected: ExecutionAdmissionFloor, receipts: unknown[]) {
+  const nonce = randomBytes(32).toString('base64url');
   const req = advanceRequest.parse({ nonce, expected, receipts });
   const entries = req.receipts.map(item => verifiedEntry(item, pin, Date.now()));
-  return verifiedResponse(await trustRequest(endpoint, '/v1/advance', REQUEST_BYTES, req), pin, nonce, 'advance',
+  return verifiedResponse(await transport.call('/v1/advance', REQUEST_BYTES, req), pin, nonce, 'advance',
     requestDigest('advance', req.expected, entries.map(e => e.floor.digest)), entries.at(-1)!.floor);
 }
+
+/** Pin the exact independent stream, roots and transport credentials for the Admission process lifetime. */
+export function bindExecutionAdmissionRecoveryAnchor(readerFile: string, submitFile: string,
+  local: ExecutionAdmissionStore & { migrationFloor: ExecutionAdmissionFloor; expectedMigrationDigest: string }, servicePort: number) {
+  const read = clientOf(readerFile), submit = clientOf(submitFile), pin = read.pin;
+  if (hash(pin) !== hash(submit.pin) || read.transport.port !== submit.transport.port || read.transport.port === servicePort ||
+      read.transport.certificateFingerprint !== submit.transport.certificateFingerprint ||
+      read.transport.credentialDigest === submit.transport.credentialDigest ||
+      admissionV1Root(admissionConfig(pin)) !== admissionV1Root(local) ||
+      !floorMatches(pin.migrationFloor, local.migrationFloor) || pin.migrationDigest !== local.expectedMigrationDigest) {
+    throw new Error('Admission and independent recovery anchor pins differ');
+  }
+  return Object.freeze({
+    genesis: Object.freeze({ ...pin.genesis }),
+    batchLimit: ADMISSION_ANCHOR_BATCH,
+    head: (retained?: ExecutionAdmissionFloor) => headAt(read, retained),
+    advance: (expected: ExecutionAdmissionFloor, receipts: unknown[]) => advanceAt(submit, expected, receipts),
+  });
+}
+
+/** Supplying a previously retained independent floor detects server rollback below that floor. */
+export const fetchExecutionAdmissionRecoveryAnchor = async (file: string, retained?: ExecutionAdmissionFloor) => headAt(clientOf(file), retained);
+export const advanceExecutionAdmissionRecoveryAnchor = async (file: string, expected: ExecutionAdmissionFloor, receipts: unknown[]) =>
+  advanceAt(clientOf(file), expected, receipts);
