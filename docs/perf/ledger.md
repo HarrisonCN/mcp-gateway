@@ -74,3 +74,14 @@ measured benefit and functional/security equivalence justify them.
   end-to-end runtime, memory delta, storage throughput, multicore, hardware
   comparison, long-running stability and other protocol profiles. No system
   acceleration factor or claim of 10,000×. Production Gates A–C are unchanged.
+
+
+## XVIII / strict execution and Admission V2 replay
+
+- [Strict Gateway workload](../v18/strict-gateway-benchmark.md) records real
+  protected loopback Connect and GraphQL calls and their observed audit and
+  admission progress. Its paced completion rate is not maximum throughput.
+- [Admission V2 matrix and paired replay](admission-v2-replay-xviii.md) records
+  signed history at different sizes and the public key import optimization.
+  V1 results remain independent. Replay speedup applies to one verified
+  history workload, not serving or authorization latency.

@@ -259,6 +259,28 @@ export function hybridSign(key: HybridPrivateKey, message: Uint8Array | string, 
 
 export type HybridVerify = { ok: true } | { ok: false; reason: string };
 
+/**
+ * A verifier for one immutable, already configured native public key.
+ * Retains exactly two public KeyObjects; performs both required verifications on
+ * each accepted message and never stores a verdict or a current-trust decision.
+ */
+export function prepareNativeHybridVerifier(key: HybridPublicKey): (message: Uint8Array | string, signature: unknown) => boolean {
+  const { alg, pub } = readPublicKey(key.mldsa);
+  if (pqBackend(alg, 'native').backend !== 'node') throw new Error('Native hybrid verification unavailable');
+  const ed = ed25519PublicKey(key.ed25519), sizes = ML_DSA_LENGTHS[alg];
+  const ml = nodeKey(alg, decodeBase64(pub, sizes.publicKey, 'ML-DSA public key'));
+  const algorithm = 'ed25519+' + alg;
+  return (message, signature) => {
+    try {
+      const sig = signature as Partial<HybridSignature> | null;
+      if (!sig || sig.alg !== algorithm || typeof sig.ed25519 !== 'string' || typeof sig.mldsa !== 'string') return false;
+      const data = messageBytes(message);
+      return ed25519Verify(ed, data, sig.ed25519) &&
+        verify(null, data, ml, decodeBase64(sig.mldsa, sizes.signature, 'ML-DSA signature'));
+    } catch { return false; }
+  };
+}
+
 export function hybridVerify(key: HybridPublicKey, message: Uint8Array | string, signature: unknown, policy: MlDsaBackendPolicy = 'auto'): HybridVerify {
   const sig = signature as Partial<HybridSignature> | null;
   if (!sig || typeof sig.ed25519 !== 'string' || typeof sig.mldsa !== 'string') return { ok: false, reason: 'malformed hybrid signature' };

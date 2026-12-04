@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
 import { databasePath, requireRollbackJournal } from './durable-trust.js';
 import { canonical } from './pq-documents.js';
-import { hybridSign, hybridVerify, type HybridPrivateKey, type HybridPublicKey } from './pq.js';
+import { hybridSign, hybridVerify, prepareNativeHybridVerifier, type HybridPrivateKey, type HybridPublicKey } from './pq.js';
 import { trustId, trustTime, trustVersion } from './trust-store.js';
 import { digestHex, hash } from './witness-v2.js';
 
@@ -65,11 +65,25 @@ export const executionAdmissionReceiptDigest = (r: ExecutionAdmissionReceipt): s
 const queryHash = (input: ExecutionAdmissionClaim | ExecutionAdmissionLookup, floor?: ExecutionAdmissionFloor) =>
   hash({ input, floor: floor ?? null });
 
-export function verifyExecutionAdmissionReceipt(input: unknown, roots: ExecutionAdmissionRoots, format: 1 | 2 = 1): ExecutionAdmissionReceipt {
+function verifyReceiptForRoot(input: unknown, root: Pick<ExecutionAdmissionRoots, 'stream' | 'witnessId'>, format: 1 | 2,
+  verify: (message: string, signature: ExecutionAdmissionReceipt['signature']) => boolean): ExecutionAdmissionReceipt {
   const r = (format === 1 ? receipt : anyReceipt).parse(input);
-  if (r.payload.witnessId !== roots.witnessId || r.payload.stream !== roots.stream || roots.publicKey.mldsa.alg !== 'ml-dsa-65' ||
-    !hybridVerify(roots.publicKey, signedReceipt(r.payload), r.signature, 'native').ok) throw new Error('Invalid admission receipt');
+  if (r.payload.witnessId !== root.witnessId || r.payload.stream !== root.stream ||
+      !verify(signedReceipt(r.payload), r.signature)) throw new Error('Invalid admission receipt');
   return r;
+}
+
+export function verifyExecutionAdmissionReceipt(input: unknown, roots: ExecutionAdmissionRoots, format: 1 | 2 = 1): ExecutionAdmissionReceipt {
+  return verifyReceiptForRoot(input, roots, format, (message, signature) =>
+    roots.publicKey.mldsa.alg === 'ml-dsa-65' && hybridVerify(roots.publicKey, message, signature, 'native').ok);
+}
+
+/** Bound to the exact admission service root, never to request-provided or dynamic trust data. */
+export function prepareExecutionAdmissionReceiptVerifier(roots: ExecutionAdmissionRoots) {
+  const { witnessId, stream, publicKey } = roots;
+  if (publicKey.mldsa.alg !== 'ml-dsa-65') throw new Error('Invalid admission root algorithm');
+  const verify = prepareNativeHybridVerifier(publicKey), pin = { witnessId, stream };
+  return (input: unknown, format: 1 | 2): ExecutionAdmissionReceipt => verifyReceiptForRoot(input, pin, format, verify);
 }
 
 export function issueExecutionAdmissionReceiptV2(input: ExecutionAdmissionReceiptV2Body, roots: ExecutionAdmissionRoots, key: HybridPrivateKey) {
@@ -119,7 +133,7 @@ export function attestExecutionAdmission(roots: ExecutionAdmissionRoots, key: Hy
   return result;
 }
 
-export function admissionScopeAllowed(cfg: ExecutionAdmissionStore, input: ExecutionAdmissionClaim | ExecutionAdmissionLookup): boolean {
+export function admissionScopeAllowed(cfg: Pick<ExecutionAdmissionStore, 'roots' | 'scopes'>, input: ExecutionAdmissionClaim | ExecutionAdmissionLookup): boolean {
   return cfg.roots.stream === input.stream && cfg.scopes.some(rule => 'protocol' in input
     ? canonical(rule) === canonical(claimScope(input)) : canonical(scopedOwner(rule)) === canonical(lookupScope(input)));
 }
