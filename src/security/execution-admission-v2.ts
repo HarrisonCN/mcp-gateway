@@ -1,6 +1,6 @@
 /** Bounded, transactional admission segments. No records are evicted and no lookup activates an operation. */
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { loadSqlite, type SqliteDatabase } from '../monitor/audit.js';
@@ -39,7 +39,9 @@ type Entry = { receipt: ExecutionAdmissionReceipt; digest: string };
 type State = { migration: Signed<Migration>; migrationDigest: string; entries: Entry[]; byOperation: Map<string, Entry>;
   manifestHead: string | null; sealed: number; manifestDigests: string[]; cutover?: Cutover };
 type Cutover = { format: 1; kind: 'frozen'; endpoint: ExecutionAdmissionFloor } |
-  { format: 1; kind: 'successor'; endpoint: ExecutionAdmissionFloor; archiveDigests: string[] };
+  { format: 1; kind: 'successor'; endpoint: ExecutionAdmissionFloor; archiveDigests: string[] } |
+  { format: 2; kind: 'frozen'; endpoint: ExecutionAdmissionFloor; rotation: string; published: boolean } |
+  { format: 2; kind: 'successor'; endpoint: ExecutionAdmissionFloor; archiveDigests: string[]; rotation: string; destination: string };
 export type ExecutionAdmissionV2Store = ExecutionAdmissionStore & { migrationFloor: ExecutionAdmissionFloor; expectedMigrationDigest?: string; archivePins?: readonly DetachedAdmissionV2Pin[] };
 type V2Store = ExecutionAdmissionV2Store;
 export type DetachedAdmissionV2Verification = Pick<V2Store, 'roots' | 'scopes' | 'migrationFloor'> & { expectedMigrationDigest: string };
@@ -125,10 +127,13 @@ function replay(db: SqliteDatabase, cfg: V2Store): State {
   if (cutoverTable) {
     const raw = parseBody(db.prepare('SELECT ' + boundedBody + ' FROM admission_cutover WHERE id=1').all()[0]) as Cutover | null;
     const endpoint = executionAdmissionFloorV2.parse(raw?.endpoint);
-    if (raw?.kind === 'frozen' && equal(raw, { format: 1, kind: 'frozen', endpoint })) {
+    const lifecycle = raw?.format === 2 ? { format: 2, rotation: digestHex.parse(raw.rotation) } : { format: 1 };
+    if (raw?.kind === 'frozen' && (raw.format === 1 || typeof raw.published === 'boolean') &&
+        equal(raw, { ...lifecycle, kind: 'frozen', endpoint, ...(raw.format === 2 ? { published: raw.published } : {}) })) {
       cutover = raw;
     } else if (raw?.kind === 'successor' && cfg.archivePins && cfg.expectedMigrationDigest &&
-        equal(raw, { format: 1, kind: 'successor', endpoint, archiveDigests: cfg.archivePins.map(pin => pin.digest) })) {
+        equal(raw, { ...lifecycle, kind: 'successor', endpoint, archiveDigests: cfg.archivePins.map(pin => pin.digest),
+          ...(raw.format === 2 ? { destination: digestHex.parse(raw.destination) } : {}) })) {
       cutover = raw;
       detached = openDetachedAdmissionV2History({ ...cfg, expectedMigrationDigest: cfg.expectedMigrationDigest }, cfg.archivePins).replayRows();
     } else {
@@ -332,8 +337,8 @@ export function retainExecutionAdmissionV2Floor(cfg: V2Store, proposed: Executio
 }
 
 /**
- * Offline one-shot cutover. The complete original store is frozen before a distinct create-only
- * successor can appear. An ambiguous publication is deliberately not retryable.
+ * Offline cutover. A private, exclusive source transaction durably binds its freeze to the
+ * one allowed successor path and pinned history. Recovery may only continue that transaction.
  */
 export function activateExecutionAdmissionV2Archive(cfg: V2Store, output: string) {
   if (!cfg.expectedMigrationDigest || !cfg.retainedFloor || !cfg.archivePins) {
@@ -341,6 +346,7 @@ export function activateExecutionAdmissionV2Archive(cfg: V2Store, output: string
   }
   const pins = parseExecutionAdmissionV2CutoverPins(cfg.archivePins);
   const path = resolve(output), parent = dirname(path);
+  if (path === resolve(cfg.db)) throw new Error('Admission successor must be distinct from source');
   const directory = openSync(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     const opened = fstatSync(directory);
@@ -352,8 +358,8 @@ export function activateExecutionAdmissionV2Archive(cfg: V2Store, output: string
       }
     };
     assertDirectory();
-    if (['', '-journal', '-wal', '-shm'].some(suffix => lstatSync(path + suffix, { throwIfNoEntry: false }))) {
-      throw new Error('Admission successor destination must not exist');
+    if (['-wal', '-shm'].some(suffix => lstatSync(path + suffix, { throwIfNoEntry: false }))) {
+      throw new Error('Admission successor requires a quiescent destination');
     }
     const archive = openDetachedAdmissionV2History({ ...cfg, expectedMigrationDigest: cfg.expectedMigrationDigest }, pins);
     const { db: source, checkIdentity } = open(cfg.db, false);
@@ -361,56 +367,158 @@ export function activateExecutionAdmissionV2Archive(cfg: V2Store, output: string
       source.exec('BEGIN EXCLUSIVE');
       checkIdentity();
       const state = replay(source, cfg), endpoint = executionAdmissionFloorV2.parse(cfg.retainedFloor);
-      if (state.cutover || endpoint.sequence !== state.entries.length || endpoint.sequence <= cfg.migrationFloor.sequence ||
+      if (endpoint.sequence !== state.entries.length || endpoint.sequence <= cfg.migrationFloor.sequence ||
           state.manifestDigests[archive.range.segments - 1] !== archive.range.manifestDigest) {
-        throw new Error('Archive cutover requires an unfrozen complete source and exact sealed prefix');
+        throw new Error('Archive cutover requires a complete source and exact sealed prefix');
       }
       requireFloor(state, { sequence: archive.range.last, digest: archive.range.receiptDigest });
-
-      const scratch = mkdtempSync(join(parent, '.admission-successor-')), file = join(scratch, 'admission.sqlite');
-      try {
-        const { db: successor, checkIdentity: checkSuccessor } = open(file, true);
-        try {
-          successor.exec('BEGIN EXCLUSIVE');
-          Object.values(DDL).forEach(def => successor.exec(def));
-          successor.exec(CUTOVER_DDL);
-          successor.prepare('INSERT INTO admission_cutover VALUES (1, ?)').run(canonical({
-            format: 1, kind: 'successor', endpoint, archiveDigests: pins.map(pin => pin.digest),
-          } satisfies Cutover));
-          successor.prepare('INSERT INTO admission_migration VALUES (1, ?)').run(canonical(state.migration));
-          const put = successor.prepare('INSERT INTO admission_records VALUES (?, ?)');
-          for (const { receipt } of state.entries) {
-            const seq = receipt.payload.sequence;
-            if (seq < archive.range.first || seq > archive.range.last) put.run(seq, canonical(receipt));
-          }
-          const putSeal = successor.prepare('INSERT INTO admission_seals VALUES (?, ?)');
-          for (const row of source.prepare('SELECT segment,' + boundedBody + ' FROM admission_seals WHERE segment > ? ORDER BY segment')
-            .all(archive.range.segments)) putSeal.run(Number(row.segment), canonical(parseBody(row)));
-          const restored = replay(successor, cfg);
-          if (restored.migrationDigest !== state.migrationDigest || restored.entries.length !== state.entries.length ||
-              restored.entries.some((e, i) => e.digest !== state.entries[i]?.digest) || !equal(restored.manifestDigests, state.manifestDigests)) {
-            throw new Error('Admission successor read-back differs from verified source');
-          }
-          checkSuccessor();
-          successor.exec('COMMIT');
-        } finally { successor.close(); }
-
-        // All verification and preparation precede the irreversible freeze.
+      const archiveDigests = pins.map(pin => pin.digest);
+      const rotation = hash({ domain: 'sigilrail-admission-offline-rotation:v1', source: resolve(cfg.db), destination: path,
+        migration: state.migrationDigest, endpoint, archiveDigests });
+      const frozen = { format: 2, kind: 'frozen', endpoint, rotation, published: false } as const;
+      const publication = { ...frozen, published: true } as const;
+      const expected = { format: 2, kind: 'successor', endpoint, archiveDigests, rotation, destination: hash(path) } as const;
+      const previouslyPublished = equal(state.cutover ?? null, publication);
+      const resuming = previouslyPublished || equal(state.cutover ?? null, frozen);
+      if (state.cutover && !resuming) {
+        throw new Error('Archive cutover needs an unfrozen source or the exact recorded rotation');
+      }
+      const result = { sequence: endpoint.sequence, digest: endpoint.digest, detachedThrough: archive.range.last };
+      function verifyProjection(restored: State, allowNew: boolean) {
+        if (!equal(restored.cutover ?? null, expected) || restored.migrationDigest !== state.migrationDigest ||
+            restored.entries.length < state.entries.length || (!allowNew && restored.entries.length !== state.entries.length) ||
+            state.entries.some((e, i) => e.digest !== restored.entries[i]?.digest) ||
+            !equal(restored.manifestDigests.slice(0, state.sealed), state.manifestDigests)) {
+          throw new Error('Admission successor read-back differs from verified source');
+        }
+      }
+      // The exact alias is the activation interlock. Normal databasePath rejects nlink=2.
+      // Keep that alias until the source durably records publication.
+      const scratch = join(parent, '.admission-rotation-' + rotation), file = join(scratch, 'admission.sqlite');
+      const stageDir = () => {
         assertDirectory();
-        checkIdentity();
-        source.exec(CUTOVER_DDL);
-        source.prepare('INSERT INTO admission_cutover VALUES (1, ?)').run(canonical({ format: 1, kind: 'frozen', endpoint } satisfies Cutover));
+        const d = lstatSync(scratch, { throwIfNoEntry: false });
+        if (d && (!d.isDirectory() || d.uid !== opened.uid || (d.mode & 0o077) || realpathSync(scratch) !== scratch)) {
+          throw new Error('Unverified admission rotation staging directory');
+        }
+        return d;
+      };
+      const privateFile = (name: string, links: number) => {
+        const f = lstatSync(name);
+        if (!f.isFile() || f.uid !== opened.uid || (f.mode & 0o077) || f.nlink !== links || f.size > MAX_BYTES) {
+          throw new Error('Unverified admission rotation file');
+        }
+        return f;
+      };
+      const removeStageAlias = () => {
+        if (!stageDir()) throw new Error('Missing admission rotation staging directory');
+        unlinkSync(file);
+        const dirfd = openSync(scratch, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        try { fsyncSync(dirfd); } finally { closeSync(dirfd); }
+        rmdirSync(scratch);
+        fsyncSync(directory);
+        assertDirectory();
+      };
+      const recordPublication = () => {
+        source.prepare('UPDATE admission_cutover SET body=? WHERE id=1').run(canonical(publication));
         source.exec('COMMIT');
         checkIdentity();
+      };
+      const destination = lstatSync(path, { throwIfNoEntry: false });
+      if (destination) {
+        if (!resuming) throw new Error('Admission successor destination must not exist');
+        if (destination.nlink === 2 && stageDir()) {
+          if (lstatSync(path + '-journal', { throwIfNoEntry: false })) throw new Error('Pending successor has unexpected journal');
+          const a = privateFile(path, 2), b = privateFile(file, 2);
+          if (a.ino !== b.ino || a.dev !== b.dev) throw new Error('Admission successor staging alias does not match');
+          const copyDir = mkdtempSync(join(parent, '.admission-verify-')), copy = join(copyDir, 'verify.sqlite');
+          try {
+            copyFileSync(file, copy, constants.COPYFILE_EXCL);
+            const { db: verifier, checkIdentity: checkCopy } = open(copy, false, true);
+            try {
+              verifyProjection(replay(verifier, cfg), false);
+              checkCopy();
+            } finally { verifier.close(); }
+          } finally {
+            assertDirectory();
+            rmSync(copyDir, { recursive: true, force: true });
+          }
+          assertDirectory();
+          fsyncSync(directory);
+          if (!previouslyPublished) recordPublication();
+          removeStageAlias();
+          return result;
+        }
+        if (!previouslyPublished) throw new Error('Unverified admission successor publication state');
+        // A completion acknowledgement may have been lost. Only accept the existing
+        // physical projection of this exact rotation; never overwrite it.
+        const { db: published, checkIdentity: checkPublished } = open(path, false, true);
+        try {
+          published.exec('BEGIN');
+          verifyProjection(replay(published, cfg), true);
+          checkPublished();
+          published.exec('COMMIT');
+        } finally { published.close(); }
         assertDirectory();
-        linkSync(file, path);
-      } finally {
-        assertDirectory();
-        rmSync(scratch, { recursive: true, force: true });
+        fsyncSync(directory);
+        return result;
       }
-      fsyncSync(directory);
+      if (previouslyPublished) throw new Error('Published admission successor is missing; recovery required');
+      if (lstatSync(path + '-journal', { throwIfNoEntry: false })) throw new Error('Admission destination has an unexpected journal');
+
+      if (!stageDir()) mkdirSync(scratch, { mode: 0o700 });
+      if (!stageDir()) throw new Error('Admission rotation staging directory unavailable');
+      if (lstatSync(file, { throwIfNoEntry: false })) {
+        // A pre-link interruption can leave an unused stage. Only discard the one
+        // known private file; unknown contents or sidecars must be resolved offline.
+        privateFile(file, 1);
+        if (['-journal', '-wal', '-shm'].some(suffix => lstatSync(file + suffix, { throwIfNoEntry: false }))) {
+          throw new Error('Admission rotation staging has unexpected sidecars');
+        }
+        unlinkSync(file);
+      }
+      const { db: successor, checkIdentity: checkSuccessor } = open(file, true);
+      try {
+        successor.exec('BEGIN EXCLUSIVE');
+        Object.values(DDL).forEach(def => successor.exec(def));
+        successor.exec(CUTOVER_DDL);
+        successor.prepare('INSERT INTO admission_cutover VALUES (1, ?)').run(canonical(expected));
+        successor.prepare('INSERT INTO admission_migration VALUES (1, ?)').run(canonical(state.migration));
+        const put = successor.prepare('INSERT INTO admission_records VALUES (?, ?)');
+        for (const { receipt } of state.entries) {
+          const seq = receipt.payload.sequence;
+          if (seq < archive.range.first || seq > archive.range.last) put.run(seq, canonical(receipt));
+        }
+        const putSeal = successor.prepare('INSERT INTO admission_seals VALUES (?, ?)');
+        for (const row of source.prepare('SELECT segment,' + boundedBody + ' FROM admission_seals WHERE segment > ? ORDER BY segment')
+          .all(archive.range.segments)) putSeal.run(Number(row.segment), canonical(parseBody(row)));
+        checkSuccessor();
+        successor.exec('COMMIT');
+        successor.exec('BEGIN');
+        verifyProjection(replay(successor, cfg), false);
+        checkSuccessor();
+        successor.exec('COMMIT');
+      } finally { successor.close(); }
+
+      // All verification and preparation precede the irreversible freeze.
       assertDirectory();
-      return { sequence: endpoint.sequence, digest: endpoint.digest, detachedThrough: archive.range.last };
+      checkIdentity();
+      if (!resuming) {
+        source.exec(CUTOVER_DDL);
+        source.prepare('INSERT INTO admission_cutover VALUES (1, ?)').run(canonical(frozen));
+      }
+      source.exec('COMMIT');
+      checkIdentity();
+      assertDirectory();
+      const stage = openSync(scratch, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try { fsyncSync(stage); } finally { closeSync(stage); }
+      fsyncSync(directory);
+      linkSync(file, path);
+      fsyncSync(directory);
+      source.exec('BEGIN EXCLUSIVE');
+      recordPublication();
+      removeStageAlias();
+      return result;
     } finally { source.close(); }
   } finally { closeSync(directory); }
 }
@@ -428,6 +536,9 @@ export function openExecutionAdmissionV2(input: V2Store, key: HybridPrivateKey) 
     checkIdentity();
     state = replay(db, cfg);
     if (state.cutover?.kind === 'frozen') throw new Error('Admission V2 source is permanently frozen');
+    if (state.cutover?.kind === 'successor' && state.cutover.format === 2 && state.cutover.destination !== hash(resolve(cfg.db))) {
+      throw new Error('Admission successor is not at its authorized destination');
+    }
     db.exec('COMMIT');
   } catch (error) { db.close(); throw error; }
   let failed = false;

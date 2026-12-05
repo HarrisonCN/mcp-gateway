@@ -85,3 +85,34 @@ unsupported tooling, or inconsistent storage. Forbid reintroducing a writable
 pre-freeze source in deployment and keep the artifacts under independent custody.
 The capacity limit is unchanged. This is a manual maintenance operation, not an unattended
 migration, consensus mechanism, or qualification of all crash points.
+
+### Interrupted cutover with a recorded rotation
+
+For new cutovers using the resumable marker, if publication is interrupted after
+the source was frozen, keep the service stopped and repeat the **same**
+`activate-v2-archive` command with the original absolute source and destination,
+independently retained terminal, migration pin, and ordered archive byte pins.
+The CLI re-verifies the frozen source, reconstructs the exact successor if needed,
+and never overwrites an existing file. If publication already succeeded but the
+reply was lost, it verifies the existing quiescent successor and returns the
+original terminal. The successor will not start from its staging or a different
+path; a recovery copy must be verified and restored to its authorized path. A
+different destination, changed pins, unverified existing
+database, or previous-generation marker without a recorded rotation is refused.
+Do not remove the freeze or treat a private staging file as the active database.
+Do not remove the staging link manually: it blocks normal writers until the source
+durably records publication. If the source already records publication and the
+successor is missing, the CLI refuses to recreate it from the frozen source. This is offline recovery for a single
+cutover with trusted private POSIX storage, not repeatable generations, capacity
+expansion, or independent certification of the physical archive directory.
+
+| Boundary | Durable state and refusal |
+| --- | --- |
+| Source freeze committed, publication not linked | The v2 cutover marker binds the exact receipt floor, directory pins, and canonical paths. The original writer remains frozen; only the recorded rotation can be resumed. |
+| Successor linked, publication not recorded | Two verified hard links mark the file ineligible as a live SQLite writer. Resume verifies the exact staged projection, persists publication in the source, then removes only the staging alias. |
+| Publication recorded, successor missing | Return recovery required. The frozen prefix cannot recreate a possibly newer active database. |
+
+The cutover marker is part of the local trusted storage boundary, not a new
+independent authority. This does not detect a coordinated rollback of all
+custodians. The independent receipt anchor and independent byte pins retain
+their existing scope.

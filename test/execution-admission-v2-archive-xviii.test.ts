@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -131,9 +132,45 @@ it.skipIf(process.platform === 'win32')('qualifies physically detached signed V2
       expect(() => cli(...command, '--json')).toThrow('ExecutionAdmissionFreezeConfirmationRequired');
       expect(existsSync(successor)).toBe(false);
       expect(readFileSync(db)).toEqual(preConfirmation);
-      expect(cli(...command, '--confirm-freeze', '--json')).toEqual({
-        ok: true, sourceFrozen: true, ...retainedFloor, detachedThrough: 1025,
-      });
+      // Only the child process is instrumented: it runs the real CLI and terminates
+      // at the actual filesystem publication call, after the source freeze commits.
+      const interrupt = `import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module';
+        const original=fs.linkSync;
+        fs.linkSync=(from,to)=>{
+          if(to!==process.env.SIGILRAIL_TEST_DESTINATION) return original(from,to);
+          if(process.env.SIGILRAIL_TEST_CRASH_PHASE==='after-link') original(from,to);
+          process.kill(process.pid,'SIGKILL');
+        };
+        syncBuiltinESMExports();`;
+      const crashAt = (phase: string) => {
+        const killed = spawnSync(process.execPath, ['--import', 'tsx',
+          '--import', 'data:text/javascript,' + encodeURIComponent(interrupt),
+          'src/cli.ts', ...command, '--confirm-freeze', '--json'], {
+          env: { ...process.env, SIGILRAIL_TEST_DESTINATION: successor, SIGILRAIL_TEST_CRASH_PHASE: phase },
+          encoding: 'utf8', timeout: 60_000,
+        });
+        expect(killed.signal, killed.stderr).toBe('SIGKILL');
+      };
+      crashAt('before-link');
+      expect(existsSync(successor)).toBe(false);
+      const stageName = readdirSync(dir).find(x => x.startsWith('.admission-rotation-'))!;
+      expect(() => openExecutionAdmissionV2({ ...cutover, db: join(dir, stageName, 'admission.sqlite') }, key.privateKey))
+        .toThrow('not at its authorized destination');
+      expect(() => openExecutionAdmissionV2(config, key.privateKey)).toThrow('permanently frozen');
+      expect(() => activateExecutionAdmissionV2Archive(cutover, join(dir, 'wrong-after-crash.db'))).toThrow('exact recorded rotation');
+      crashAt('after-link');
+      expect(existsSync(successor)).toBe(true);
+      expect(() => openExecutionAdmissionV2({ ...cutover, db: successor }, key.privateKey)).toThrow('private regular file');
+      const published = { ok: true, sourceFrozen: true, ...retainedFloor, detachedThrough: 1025 };
+      expect(cli(...command, '--confirm-freeze', '--json')).toEqual(published);
+      const successorBytes = readFileSync(successor);
+      expect(cli(...command, '--confirm-freeze', '--json')).toEqual(published);
+      expect(readFileSync(successor)).toEqual(successorBytes);
+      const unmounted = join(dir, 'published-successor-offline.db');
+      renameSync(successor, unmounted);
+      expect(() => activateExecutionAdmissionV2Archive(cutover, successor)).toThrow('Published admission successor is missing');
+      expect(existsSync(successor)).toBe(false);
+      renameSync(unmounted, successor);
       expect(() => openExecutionAdmissionV2(config, key.privateKey)).toThrow('permanently frozen');
       expect(() => activateExecutionAdmissionV2Archive(cutover, join(dir, 'another.db'))).toThrow('unfrozen');
       const sqlite = new (loadSqlite()!.DatabaseSync)(successor, { readOnly: true });
