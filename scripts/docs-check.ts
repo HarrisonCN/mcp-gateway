@@ -49,6 +49,8 @@ interface Settings {
   distTags: string[];
   historical: string[];
   /** 14.9.0: a published pre-release of the next major (npm dist-tag + version, e.g. `next` / `15.0.0-rc.1`). */
+  /** Installed npm/container channel version when a GitHub-only release is ahead. */
+  publishedStable?: string;
   /** 15.0.0-rc.1: while package.json carries a prerelease, docs are checked against `stable` (the npm `latest` release). */
   prerelease?: { tag: string; version: string; stable?: string };
   /** 15.1.0-canary: other published prereleases the docs may name (e.g. the 15.0 rc on `next` while main is on `canary`). */
@@ -118,7 +120,7 @@ async function check(root: string, opts: { external?: boolean }) {
   const settings = JSON.parse(readFileSync(join(root, 'scripts/docs-check.json'), 'utf8')) as Settings;
   // 15.0.0-rc.1: a prerelease package (e.g. 15.0.0-rc.1 on `next`) does not change what the docs call current —
   // README, image tags and examples keep naming the stable `latest` release until GA.
-  const V = pkg.version.includes('-') && settings.prerelease?.stable ? settings.prerelease.stable : pkg.version;
+  const V = settings.publishedStable ?? (pkg.version.includes('-') ? settings.prerelease?.stable : undefined) ?? pkg.version;
   const [MAJ, MIN] = V.split('.');
   const historical = settings.historical.map(globToRe);
   const isHistorical = (f: string) => historical.some((r) => r.test(f));

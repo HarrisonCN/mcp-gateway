@@ -100,6 +100,16 @@ and paths. A stable decision also needs the continuous 72-hour fault-injection s
 same-hardware comparison against the approved baseline and an independent security review with high findings closed.
 Dedicated hardware and independent review evidence remain open. [Post-quantum security foundation](v18/security-foundation.md)
 
+### 18.0.0 GitHub-only maintainer exception
+
+The maintainer waived A, B and C for this one GitHub release. The dedicated-hardware
+soak, equivalent fixed-hardware performance comparison and external audit
+were not completed and are not represented as passed. This is not a
+production qualification or a change to the default gates for future releases.
+Only the verified Sigilrail tarball is published to GitHub; npm and container
+channels remain unchanged. The required Actions checks, exact source binding
+and artifact attestation are not waived.
+
 ## v15 gates
 
 15.0.0 ships only when these hold in addition to the required checks (roadmap; status in
