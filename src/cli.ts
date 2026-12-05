@@ -1096,18 +1096,22 @@ trustCommand(executionAdmissionCmd.command('migrate-v2 <config> <v1-database>'))
   });
 
 trustCommand(executionAdmissionCmd.command('export-v2-segment <database> <reader-profile> <scopes-file> <migration-receipt> <segment> <output>'))
+  .option('--archive-pins <file>', 'Verify previously detached prefix before exporting from a physical successor')
   .option('--retained-receipt <file>', 'Require this independently retained receipt before export')
   .action(async (db: string, reader: string, scopesFile: string, migration: string, segment: string, output: string,
-    options: { retainedReceipt?: string }) => {
+    options: { retainedReceipt?: string; archivePins?: string }) => {
     try {
       if (!/^[1-9][0-9]{0,2}$/.test(segment)) throw new Error('Invalid segment number');
       const { readExecutionAdmissionInspectionInputs, readRetainedExecutionAdmissionFloor } =
         await import('./security/execution-admission-service.js');
-      const { exportDetachedAdmissionV2Segment } = await import('./security/execution-admission-v2-archive.js');
+      const { exportDetachedAdmissionV2Segment, parseExecutionAdmissionV2CutoverPins } = await import('./security/execution-admission-v2-archive.js');
       const { roots, scopes, migrationDigest } = readExecutionAdmissionInspectionInputs(reader, scopesFile);
       const migrationFloor = readRetainedExecutionAdmissionFloor(migration, roots);
       const retainedFloor = options.retainedReceipt ? readRetainedExecutionAdmissionFloor(options.retainedReceipt, roots, 2) : undefined;
-      const archive = exportDetachedAdmissionV2Segment({ db, roots, scopes, migrationFloor, retainedFloor,
+      const { protectedText } = await import('./security/trust-service-io.js');
+      const archivePins = options.archivePins
+        ? parseExecutionAdmissionV2CutoverPins(JSON.parse(protectedText(options.archivePins, 24 * 1024, true))) : undefined;
+      const archive = exportDetachedAdmissionV2Segment({ db, roots, scopes, migrationFloor, retainedFloor, archivePins,
         expectedMigrationDigest: migrationDigest }, Number(segment), output);
       console.log(JSON.stringify({ ok: true, ...archive }));
     } catch { console.error(JSON.stringify({ ok: false, problem: 'ExecutionAdmissionSegmentExportRefused' })); process.exitCode = 1; }
