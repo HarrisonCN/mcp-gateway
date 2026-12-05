@@ -19,7 +19,7 @@ import { stringify as toYaml } from 'yaml';
 import { z } from 'zod';
 import { registerFeature } from '../gateway/features.js';
 import { portableConfig } from '../gateway/admin.js';
-import { VERSION } from '../utils/version.js';
+import { OPERATOR_IMAGE_TAG } from '../utils/version.js';
 import { logger } from '../utils/logger.js';
 
 export const GROUP = 'mcp-gateway.dev';
@@ -75,7 +75,7 @@ export function renderManifests(name: string, namespace: string, spec: McpGatewa
             containers: [
               {
                 name: 'mcp-gateway',
-                image: s.image ?? `ghcr.io/harrisoncn/mcp-gateway:${VERSION}`,
+                image: s.image ?? `ghcr.io/harrisoncn/mcp-gateway:${OPERATOR_IMAGE_TAG}`,
                 args: ['start', '-c', '/config/mcp-gateway.yml'],
                 ports: [{ name: 'http', containerPort: s.port }],
                 ...(s.envFromSecret ? { envFrom: [{ secretRef: { name: s.envFromSecret } }] } : {}),

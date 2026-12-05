@@ -6,8 +6,12 @@ on:
         description: Exact approved main SHA; must match this workflow run
         required: true
       channel:
-        description: npm channel (e.g. pq-rc or latest); does not publish
+        description: Packaging channel (pq-rc or latest); does not publish to npm
         required: true
+      github_only:
+        description: Publish Sigilrail 18.0.0 only to GitHub by the recorded maintainer exception
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -78,3 +82,69 @@ jobs:
             ${{ runner.temp }}/attest-input/release-manifest.json
             ${{ runner.temp }}/attest-input/winstonsayno-mcp-gateway-*.tgz
             ${{ runner.temp }}/attest-input/winstonsayno-sigilrail-*.tgz
+
+  github-release:
+    name: GitHub-only 18.0.0 release
+    if: inputs.github_only && inputs.channel == 'latest' && github.ref == 'refs/heads/main' && github.repository == 'HarrisonCN/sigilrail'
+    needs: [prepare, attest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: sigilrail-github-only-v18.0.0
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+      - name: Verify and publish the standalone GitHub asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_SHA: ${{ inputs.source_sha }}
+          RELEASE_DIR: ${{ runner.temp }}/release
+          ARTIFACT_ID: ${{ needs.prepare.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          test "$REQUESTED_SHA" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          cd "$RELEASE_DIR"
+          version="$(jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            select(.format == 1 and .commit == $sha and .repository == $repo and .channel == "latest") | .version |
+            select(. == "18.0.0")' release-manifest.json)"
+          archive="winstonsayno-sigilrail-$version.tgz"
+          test -f "$archive"
+          expected="$(jq -er --arg filename "$archive" '
+            [.artifacts[] | select(.name == "@winstonsayno/sigilrail" and .filename == $filename) |
+              .sha256 | select(type == "string" and test("^[a-f0-9]{64}$"))] |
+            select(length == 1) | .[0]' release-manifest.json)"
+          printf '%s  %s\n' "$expected" "$archive" | sha256sum --check --strict
+          for asset in release-manifest.json "$archive"; do
+            gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-bundle.yml" \
+              --source-digest "$GITHUB_SHA" --source-ref refs/heads/main --deny-self-hosted-runners
+          done
+          manifest_hash="$(sha256sum release-manifest.json | cut -d ' ' -f 1)"
+          printf 'GitHub-only stable release by maintainer exception. No npm or container image publication.\n\nProduction qualification is not claimed. Gate A (72-hour dedicated-hardware fault-injection soak), Gate B (fixed-hardware baseline comparison), and Gate C (independent security review with high findings resolved) were expressly waived for this release. None was recorded as passed.\n\nSource: `%s`\n\nTarball SHA-256: `%s`\n\nManifest SHA-256: `%s`\n\n[Workflow run and artifact](%s/%s/actions/runs/%s/artifacts/%s).\n' \
+            "$GITHUB_SHA" "$expected" "$manifest_hash" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$ARTIFACT_ID" > release-notes.txt
+          # With GITHUB_TOKEN this event does not launch the standard Docker or registry release workflows.
+          # Draft-first avoids exposing a release before the single tarball has been uploaded.
+          tag="v$version"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq 'length')" = 0
+          gh release create "$tag" "$archive" --draft --latest=false \
+            --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --title "Sigilrail $version" --notes-file release-notes.txt
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,targetCommitish,assets |
+            jq -e --arg archive "$archive" --arg sha "$GITHUB_SHA" '
+              .isDraft and (.isPrerelease | not) and .targetCommitish == $sha and ([.assets[].name] == [$archive])'
+          tag_refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")"
+          jq -e --arg ref "refs/tags/$tag" --arg sha "$GITHUB_SHA" '
+            length == 0 or (length == 1 and .[0].ref == $ref and .[0].object.sha == $sha)' <<< "$tag_refs"
+          gh release edit "$tag" --draft=false --prerelease=false --latest=false --repo "$GITHUB_REPOSITORY"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName,assets,url |
+            jq -e --arg archive "$archive" --arg tag "$tag" '
+              select((.isDraft | not) and (.isPrerelease | not) and .tagName == $tag and ([.assets[].name] == [$archive]))'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"

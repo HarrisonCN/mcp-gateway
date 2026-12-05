@@ -42,6 +42,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See the [post-quantum security foundation](docs/v18/security-foundation.md) for migration details.
 
+## [18.0.0]
+
+- Publish the standalone Sigilrail tarball on GitHub only. npm and container channels are unchanged.
+- Resume interrupted offline Admission V2 cutovers without reopening the old writer. Repeat physical rotation within existing capacity limits.
+- Opt in to bounded independent recovery-anchor catch-up. Unfinished catch-up still blocks strict new activation.
+- Add a strict anchored benchmark without claiming a production performance gain.
+- Released by maintainer exception to gates A–C. Dedicated-hardware soak, fixed-hardware comparison and independent security audit were not completed.
+
 ## [18.0.0-rc.4]
 
 Staging candidate only. Stable npm distribution tags, package and image names, and configuration schema version are unchanged. Production assurance gates A–C remain open.

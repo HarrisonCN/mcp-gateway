@@ -138,6 +138,15 @@ describe('docs-check', () => {
     expect((await runDocsCheck(d)).findings.map((f) => f.rule)).toEqual(['version']);
   });
 
+  it('keeps registry docs on the published version for a GitHub-only stable tarball', async () => {
+    const d = repo(fence('bash', 'docker run ghcr.io/harrisoncn/mcp-gateway:17.1.2'));
+    writeFileSync(join(d, 'package.json'), JSON.stringify({ name: '@winstonsayno/mcp-gateway', version: '18.0.0', sigilrailDistribution: { stableRegistryVersion: '17.1.2' } }));
+    writeFileSync(join(d, 'package-lock.json'), JSON.stringify({ version: '18.0.0' }));
+    expect((await runDocsCheck(d)).findings).toEqual([]);
+    writeFileSync(join(d, 'README.md'), fence('bash', 'docker run ghcr.io/harrisoncn/mcp-gateway:18.0.0'));
+    expect((await runDocsCheck(d)).findings.map((f) => f.rule)).toEqual(['image']);
+  });
+
   it('15.1.0-canary: other published prereleases (the 15.0 rc on `next`) are valid version references too', async () => {
     const d = repo(fence('bash', 'npm i @winstonsayno/mcp-gateway@next\ndocker run ghcr.io/harrisoncn/mcp-gateway:14.0.0-rc.4\nnpm i @winstonsayno/mcp-gateway@canary\ndocker run ghcr.io/harrisoncn/mcp-gateway:14.1.0-canary.0') + '\nCurrent release: **13.4.0** (npm `latest`).\n');
     writeFileSync(join(d, 'package.json'), JSON.stringify({ name: '@winstonsayno/mcp-gateway', version: '14.1.0-canary.0' }));

@@ -1,6 +1,10 @@
 {
   "name": "@winstonsayno/mcp-gateway",
-  "version": "18.0.0-rc.4",
+  "version": "18.0.0",
+  "sigilrailDistribution": {
+    "stableRegistryVersion": "17.1.2",
+    "operatorImageTag": "18.0.0-rc.4"
+  },
   "description": "Sigilrail (formerly mcp-gateway): the open-source security gateway for AI agents, MCP and A2A. One authenticated, policy-checked, observable endpoint in front of your MCP servers, with hybrid post-quantum cryptography in development.",
   "keywords": [
     "sigilrail",

@@ -36,6 +36,7 @@ import { stringify as stringifyYaml } from 'yaml';
 import Ajv from 'ajv';
 import { planV13 } from '../src/config/v13-prep.js';
 import { buildV13ConfigSchema } from '../src/config/v13-schema.js';
+import { stableRegistryVersion } from '../src/utils/version.js';
 
 export interface Finding {
   file: string;
@@ -117,8 +118,8 @@ async function check(root: string, opts: { external?: boolean }) {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string; name: string };
   const settings = JSON.parse(readFileSync(join(root, 'scripts/docs-check.json'), 'utf8')) as Settings;
   // 15.0.0-rc.1: a prerelease package (e.g. 15.0.0-rc.1 on `next`) does not change what the docs call current —
-  // README, image tags and examples keep naming the stable `latest` release until GA.
-  const V = pkg.version.includes('-') && settings.prerelease?.stable ? settings.prerelease.stable : pkg.version;
+  // Registry-backed examples and the demo keep their published version even for a GitHub-only stable release.
+  const V = stableRegistryVersion(pkg, settings.prerelease?.stable);
   const [MAJ, MIN] = V.split('.');
   const historical = settings.historical.map(globToRe);
   const isHistorical = (f: string) => historical.some((r) => r.test(f));

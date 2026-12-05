@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { renderManifests, configHash, K8sOperator, httpApi, inClusterApi, MCPGATEWAY_CRD, McpGatewaySpecSchema } from '../src/features/k8s.js';
+import { stableRegistryVersion, VERSION } from '../src/utils/version.js';
 import { startFeatureGw, type FeatureGw } from './helpers/feature-gw.js';
 
 let h: FeatureGw | undefined;
@@ -18,6 +19,8 @@ describe('Kubernetes operator and Helm (6.8)', () => {
     const dep = ms[1] as any;
     expect(dep.spec.replicas).toBe(2);
     const c = dep.spec.template.spec.containers[0];
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    expect(c.image).toBe(`ghcr.io/harrisoncn/mcp-gateway:${pkg.sigilrailDistribution?.operatorImageTag ?? VERSION}`);
     expect(c.image).toMatch(/^ghcr\.io\/harrisoncn\/mcp-gateway:\d+\.\d+\.\d+/);
     expect(c.envFrom).toEqual([{ secretRef: { name: 'gw-secrets' } }]);
     expect(c.securityContext.readOnlyRootFilesystem).toBe(true);
@@ -77,8 +80,10 @@ describe('Kubernetes operator and Helm (6.8)', () => {
     expect(crd).toEqual(MCPGATEWAY_CRD);
     const chart = parse(readFileSync(new URL('../deploy/helm/mcp-gateway/Chart.yaml', import.meta.url), 'utf8'));
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-    // 15.0.0-rc.1: a prerelease (npm `next`) does not move the chart — it keeps the stable release (docs-check.json prerelease.stable)
-    const stable = pkg.version.includes('-') ? JSON.parse(readFileSync(new URL('../scripts/docs-check.json', import.meta.url), 'utf8')).prerelease.stable : pkg.version;
+    const stable = stableRegistryVersion(
+      pkg,
+      JSON.parse(readFileSync(new URL('../scripts/docs-check.json', import.meta.url), 'utf8')).prerelease?.stable,
+    );
     expect(chart.appVersion).toBe(stable);
     expect(chart.version).toBe(stable);
     const values = parse(readFileSync(new URL('../deploy/helm/mcp-gateway/values.yaml', import.meta.url), 'utf8'));
