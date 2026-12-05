@@ -153,13 +153,23 @@ jobs:
           # With GITHUB_TOKEN this event does not launch the standard Docker or registry release workflows.
           # Draft-first avoids exposing a release before the single tarball has been uploaded.
           tag="v$version"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq 'length')" = 0
+          exact_ref="refs/tags/$tag"
+          # The API matches prefixes, which also include pre-existing RC tags.
+          read_exact_tag_refs() {
+            gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" |
+              jq -ce --arg ref "$exact_ref" '[.[] | select(.ref == $ref)]'
+          }
+          tag_refs="$(read_exact_tag_refs)"
+          if ! jq -e 'length == 0' <<< "$tag_refs" >/dev/null; then
+            echo "Refusing to overwrite existing tag $exact_ref" >&2
+            exit 1
+          fi
           gh release create "$tag" "$archive" --draft --latest=false \
             --target "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --title "Sigilrail $version" --notes-file release-notes.txt
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,targetCommitish,assets |
             jq -e --arg archive "$archive" --arg sha "$GITHUB_SHA" '
               .isDraft and (.isPrerelease | not) and .targetCommitish == $sha and ([.assets[].name] == [$archive])'
-          tag_refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")"
+          tag_refs="$(read_exact_tag_refs)"
           jq -e --arg ref "refs/tags/$tag" --arg sha "$GITHUB_SHA" '
             length == 0 or (length == 1 and .[0].ref == $ref and .[0].object.sha == $sha)' <<< "$tag_refs"
           gh release edit "$tag" --draft=false --prerelease=false --latest=false --repo "$GITHUB_REPOSITORY"
