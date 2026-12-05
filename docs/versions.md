@@ -7,7 +7,8 @@ How releases are tagged and how long each line is maintained. The supported-vers
 
 | Line | Role | npm dist-tag | Image tags | Branch | Fixes |
 |---|---|---|---|---|---|
-| 17.x | current | `latest`, `next` | `latest`, `17`, `17.1`, `<version>` | `main` | new features, bug and security fixes. 17.0.0 was released by owner decision; external security review and dedicated-hardware soak not yet performed |
+| 18.0.0 | [stable GitHub release only](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0) | — | — | — | [one-time maintainer exception](release-gates.md#1800-github-only-maintainer-exception); production qualification not claimed |
+| 17.x | current registry release | `latest`, `next` | `latest`, `17`, `17.1`, `<version>` | `main` | new features, bug and security fixes. 17.0.0 was released by owner decision; external security review and dedicated-hardware soak not yet performed |
 | 14.9.x | maintained (last stable before 17.0) | `v14-lts` | `14`, `14.9`, `<version>` | `maint/14.9.x` | security and critical bug fixes for existing users |
 | 15.0 / 16.0 prereleases | superseded, never stable | — (last: `15.0.0-rc.4`, `16.0.0-rc.1`) | `<version>` only | `release/15.0.x` | none — their changes are in 17.0.0 |
 | prereleases after 17.0 | pre-release, not for production | `canary` | `<version>` only | `main` | new features before the next minor or major |
@@ -21,8 +22,8 @@ How releases are tagged and how long each line is maintained. The supported-vers
 - **Semantic versioning.** Breaking changes only in a major release, listed under "Breaking changes" in the
   [CHANGELOG](../CHANGELOG.md) with a migration guide (`docs/migration/`, earlier ones in `docs/guides/`) that includes
   rollback steps.
-- **`latest` follows the current major.** A new major takes npm `latest` and the `latest` image tag when it is
-  released. The previous major's last minor becomes a maintained line with its own dist-tag (`v<major>-lts`; npm
+- **Each channel has its own `latest`.** A new major takes npm `latest` or the `latest` image tag only when it is
+  published to that channel. GitHub Latest has no effect on registry tags. The previous major's last minor becomes a maintained line with its own dist-tag (`v<major>-lts`; npm
   refuses dist-tags that are semver ranges such as `v13`) and keeps its major image tag (`:13`).
 - **15.x maintenance line (planned, not active).** The roadmap planned a `v15-lts` line (image `:15`) once 15.0.0 and
   17.0.0 are stable. 17.0.0 shipped (2026-10-15, owner decision, gates open) but 15.0.0 never did, so there is no

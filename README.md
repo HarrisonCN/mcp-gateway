@@ -80,19 +80,15 @@ The [online dashboard demo](https://harrisoncn.github.io/sigilrail/dashboard/) u
 
 ## Supported versions
 
-Current npm release: **17.1.2**. [Stable GitHub release](https://github.com/HarrisonCN/sigilrail/releases/latest).
+**[Latest stable GitHub release: Sigilrail 18.0.0](https://github.com/HarrisonCN/sigilrail/releases/latest)** (GitHub only).
+[Download the attested standalone tarball](https://github.com/HarrisonCN/sigilrail/releases/download/v18.0.0/winstonsayno-sigilrail-18.0.0.tgz) and install it with `npm install -g ./winstonsayno-sigilrail-18.0.0.tgz`. This installs a local file; it does not fetch 18.0.0 from npm.
 
-| Track | Install or evaluate | Intended use |
-|---|---|---|
-| 17.x | npm stable package; [verify image tags before deploying](docs/deployment.md#images-and-tags) | Existing MCP routing, access policy and operations |
-| 18.0 RC | [GitHub pre-release and checksums](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0-rc.3); exact GHCR tag below | Staging and compatibility tests only |
-| Maintained lines | [Version and support policy](docs/versions.md) | Backports and migration options |
-
-```bash
-docker pull ghcr.io/harrisoncn/mcp-gateway:18.0.0-rc.3
-```
-
-The published pre-release above is separate from the development source below. Its GitHub and container availability does not imply an npm pre-release tag.
+| Channel | Available release |
+|---|---|
+| GitHub | [18.0.0 stable, checksums and provenance](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0) |
+| npm | `@winstonsayno/mcp-gateway@17.1.2` (`latest`); neither npm package has 18.0.0 |
+| Container | No 18.0.0 image was published with this release; [check deployment tags](docs/deployment.md#images-and-tags) |
+| Maintained lines | [Version and support policy](docs/versions.md) |
 
 Version 17 was **Released by owner decision; external security review and dedicated-hardware soak not yet performed**.
 See the [release gates](docs/release-gates.md) and [v17 migration guide](docs/migrating-to-v17.md).
@@ -105,13 +101,13 @@ only if the runtime can support it and the connection actually negotiated it. Si
 
 | Stage | What is in scope |
 |---|---|
-| **Testable in 18.0 RC** | Authenticated TLS 1.3 and hybrid key agreement for configured MCP upstreams; strict mode refuses unverified or non-hybrid negotiation. Live evidence expires when the observed socket closes or identity rotates. |
+| **Testable in 18.0** | Authenticated TLS 1.3 and hybrid key agreement for configured MCP upstreams; strict mode refuses unverified or non-hybrid negotiation. Live evidence expires when the observed socket closes or identity rotates. |
 | **Experimental foundations** | Hybrid Ed25519 + ML-DSA signatures; scoped policy resolution; versioned in-memory public pins; offline v2 checkpoint verification with independent pins and optional external anchors. No universal runtime enforcement, distributed key rotation or audit-completeness claim. |
 | **Next** | Qualify continuous audit anchoring and make key rotation and revocation consistent across replicas. Then extend reliable evidence one hop at a time to ingress, Redis, Federation, A2A and external services. |
 
 Hybrid TLS key agreement is not the same as post-quantum certificate authentication. The upstream policy does
 not verify client-to-gateway TLS through an external terminator. There has been **no independent third-party audit**;
-a dedicated 72-hour soak, fixed-hardware comparison and independent review remain open for stable 18.0.
+the 18.0.0 GitHub release received a [one-time production qualification exception](docs/release-gates.md#1800-github-only-maintainer-exception). None of the three gates passed, and the exception does not carry forward.
 
 Development source includes an experimental, independently operated hybrid witness. [Deployment, tests and recovery](docs/v18/security-distributed-trust-phase7.md)
 
