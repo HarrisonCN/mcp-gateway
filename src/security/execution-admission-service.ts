@@ -23,7 +23,9 @@ const config = z.object({
   witnessId: trustId, stream: z.uuidv4(), witnessKeyDigest: digestHex,
   v2: z.object({ migrationReceiptFile: trustPath, migrationDigest: digestHex.optional(),
     archivePins: z.array(z.object({ file: trustPath, digest: digestHex }).strict()).min(1).max(MAX_ADMISSION_V2_SEGMENTS).optional(),
-    recoveryAnchor: z.object({ readerProfile: trustPath, submitProfile: trustPath }).strict().optional(),
+    recoveryAnchor: z.object({ readerProfile: trustPath, submitProfile: trustPath,
+      continuousCatchup: z.literal(true).optional(),
+    }).strict().optional(),
   }).strict().refine(v => !(v.archivePins || v.recoveryAnchor) || !!v.migrationDigest).optional(),
   scopes: z.array(executionAdmissionScope).min(1).max(64), retainedReceiptFile: trustPath.optional(), claimTokenSha256: digestHex, readTokenSha256: digestHex,
 }).strict();
@@ -74,22 +76,48 @@ export async function startExecutionAdmissionService(file: string) {
   const anchorPolicy = c.v2?.recoveryAnchor;
   let anchor: ReturnType<typeof bindExecutionAdmissionRecoveryAnchor> | undefined;
   let retainedAnchor: ExecutionAdmissionFloor | undefined;
-  let anchoring = false;
+  const continuous = anchorPolicy?.continuousCatchup === true;
+  let anchoring = false, anchorReady = !anchorPolicy, stopped = false;
+  let catchupTimer: NodeJS.Timeout | undefined;
+  let backoffMs = 1000;
   function floorMatches(a: ExecutionAdmissionFloor, b: ExecutionAdmissionFloor) {
     return a.sequence === b.sequence && a.digest === b.digest;
   }
-  async function synchronizeAnchor(maxBatches: number): Promise<ExecutionAdmissionFloor> {
-    if (!anchor || !segmentStore) throw new Error('Admission recovery anchor unavailable');
+  async function synchronizeAnchor(maxBatches: number) {
+    if (!anchor || !segmentStore || stopped) throw new Error('Admission recovery anchor unavailable');
     let witnessed: ExecutionAdmissionFloor = (await anchor.head(retainedAnchor)).payload.floor;
+    if (stopped) throw new Error('Admission recovery anchor stopped');
     let local = segmentStore.recoveryHistory(witnessed, anchor.batchLimit);
     retainedAnchor = witnessed;
     for (let i = 0; local.receipts.length && i < maxBatches; i++) {
       const confirmed: ExecutionAdmissionFloor = (await anchor.advance(witnessed, local.receipts)).payload.floor;
+      if (stopped) throw new Error('Admission recovery anchor stopped');
       local = segmentStore.recoveryHistory(confirmed, anchor.batchLimit);
       retainedAnchor = witnessed = confirmed;
     }
-    if (!floorMatches(local.head, witnessed)) throw new Error('Bounded admission catch-up incomplete');
-    return witnessed;
+    return { floor: witnessed, complete: floorMatches(local.head, witnessed) };
+  }
+  function scheduleCatchup() {
+    if (!continuous || stopped || anchorReady || catchupTimer) return;
+    catchupTimer = setTimeout(async () => {
+      catchupTimer = undefined;
+      if (stopped || anchorReady) return;
+      if (anchoring) { scheduleCatchup(); return; }
+      anchoring = true;
+      try {
+        // Only a signed floor returned by the independent service advances between passes/restarts.
+        // Partial results may be durable but do not grant any activation or ready state.
+        anchorReady = (await synchronizeAnchor(2)).complete;
+        backoffMs = 1000;
+      } catch {
+        anchorReady = false;
+        backoffMs = Math.min(8000, backoffMs * 2);
+      } finally {
+        anchoring = false;
+        scheduleCatchup();
+      }
+    }, backoffMs);
+    catchupTimer.unref();
   }
   if (anchorPolicy) {
     try {
@@ -98,7 +126,9 @@ export async function startExecutionAdmissionService(file: string) {
       anchor = bindExecutionAdmissionRecoveryAnchor(anchorPolicy.readerProfile, anchorPolicy.submitProfile,
         { ...v2, expectedMigrationDigest: v2.expectedMigrationDigest }, c.port);
       segmentStore.recoveryHistory(anchor.genesis, 1); // require the exact independently provisioned V2 genesis
-      await synchronizeAnchor(2); // bounded backlog only; stale or mismatching local history never starts
+      const initial = await synchronizeAnchor(2); // stale or mismatching local history never starts
+      anchorReady = initial.complete;
+      if (!anchorReady && !continuous) throw new Error('Bounded admission catch-up incomplete');
     } catch (error) { segmentStore?.close(); throw error; }
   }
   function crossCheckHistorical(input: ExecutionAdmissionClaim | ExecutionAdmissionLookup, decision: ExecutionAdmissionDecision): ExecutionAdmissionDecision {
@@ -118,7 +148,10 @@ export async function startExecutionAdmissionService(file: string) {
   let window = performance.now(), reads = 0, claims = 0;
   const server = createServer({ ...serverLimits, ...serverTls }, async (req, res) => {
     try {
-      if (req.method === 'GET' && req.url === '/healthz') return trustResponse(res, 200, { ok: true });
+      if (req.method === 'GET' && req.url === '/healthz') {
+        return anchorReady ? trustResponse(res, 200, { ok: true })
+          : trustResponse(res, 503, { ok: false, problem: 'AdmissionAnchorNotReady' });
+      }
       const claim = req.method === 'POST' && req.url === '/v' + format + '/claim';
       if (!claim && !(req.method === 'POST' && req.url === '/v' + format + '/status')) throw new TrustHttpError(404, 'NotFound');
       if (!bearerMatches(req.headers.authorization, claim ? c.claimTokenSha256 : c.readTokenSha256)) throw new TrustHttpError(401, 'Unauthorized');
@@ -132,15 +165,19 @@ export async function startExecutionAdmissionService(file: string) {
       if (claim && anchor && segmentStore) {
         // Do not queue waiting claims while performing network/SQLite operations. Anchor progress may catch
         // up durable historical claims, but can never convert them into a new authorization.
+        if (anchoring && !continuous) throw new TrustHttpError(429, 'Busy');
+        const historical = segmentStore.decide(input, floor, true, false);
+        if (historical.disposition === 'historical') {
+          return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, crossCheckHistorical(input, historical), nonce, 'claim',
+            input, floor, format, v2?.expectedMigrationDigest));
+        }
+        if (!anchorReady) throw new TrustHttpError(503, 'AdmissionAnchorNotReady');
         if (anchoring) throw new TrustHttpError(429, 'Busy');
         anchoring = true;
         try {
-          const historical = segmentStore.decide(input, floor, true, false);
-          if (historical.disposition === 'historical') {
-            return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, crossCheckHistorical(input, historical), nonce, 'claim',
-              input, floor, format, v2?.expectedMigrationDigest));
-          }
-          const priorAnchor = await synchronizeAnchor(1);
+          const before = await synchronizeAnchor(1);
+          if (!before.complete) throw new Error('Bounded admission catch-up incomplete');
+          const priorAnchor = before.floor;
           if (res.destroyed || req.socket.destroyed) return;
           const decision = segmentStore.decide(input, floor, true);
           if (decision.disposition !== 'new' || !decision.receipt) throw new Error('Serialized admission did not create an exact receipt');
@@ -157,6 +194,12 @@ export async function startExecutionAdmissionService(file: string) {
           if (res.destroyed || req.socket.destroyed) return;
           return trustResponse(res, 200, attestExecutionAdmission(store.roots, privateKey, decision, nonce, 'claim', input,
             floor, format, v2?.expectedMigrationDigest));
+        } catch (error) {
+          if (continuous) {
+            anchorReady = false;
+            scheduleCatchup();
+          }
+          throw error;
         } finally { anchoring = false; }
       }
       const decision = crossCheckHistorical(input, segmentStore ? segmentStore.decide(input, floor, claim)
@@ -170,7 +213,12 @@ export async function startExecutionAdmissionService(file: string) {
   });
   try {
     await listenLocal(server, c.port);
-    if (segmentStore) server.once('close', () => segmentStore.close());
+    if (segmentStore) server.once('close', () => {
+      stopped = true;
+      if (catchupTimer) clearTimeout(catchupTimer);
+      segmentStore.close();
+    });
+    scheduleCatchup();
     return server;
   } catch (error) { segmentStore?.close(); throw error; }
 }
