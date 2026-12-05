@@ -14,6 +14,84 @@ export type StrictTiming = {
   refusal?: 'workload-independent-admission-busy' | 'workload-queue-full';
 };
 
+type Arrival = {
+  protocol: StrictTiming['protocol'];
+  scheduledMs: number | null;
+  offeredMs: number;
+  startedMs: number | null;
+  completedMs: number | null;
+  result: 'dispatched' | 'client-saturated' | 'driver-late';
+};
+
+export async function scheduleStrictRequests(
+  mode: 'open' | 'closed', rate: number | null, width: number, total: number,
+  invoke: (protocol: StrictTiming['protocol']) => Promise<StrictTiming>, samples: StrictTiming[],
+) {
+  if (!Number.isSafeInteger(width) || width < 1 || width > 8 || !Number.isSafeInteger(total) || total < 2 || total > 80 ||
+      (mode === 'open' ? rate === null || !Number.isSafeInteger(rate) || rate < 1 || rate > 8 : rate !== null)) {
+    throw new Error('Invalid bounded strict benchmark schedule');
+  }
+  const period = rate === null ? null : 1000 / rate;
+  const windowMs = period === null ? null : total * period;
+  const epoch = performance.now();
+  const elapsed = () => performance.now() - epoch;
+  const sleepUntil = async (target: number) => {
+    while (elapsed() < target) await new Promise(resolve => setTimeout(resolve, Math.ceil(target - elapsed())));
+  };
+  const schedule: Arrival[] = [];
+  let completionsInWindow = 0, successesInWindow = 0;
+  let next = 0;
+  const pending = new Set<Promise<void>>();
+  const faults: unknown[] = [];
+  async function send(a: Arrival) {
+    a.startedMs = elapsed();
+    try {
+      const result = await invoke(a.protocol);
+      a.completedMs = elapsed();
+      samples.push(result);
+      if (windowMs !== null && a.completedMs <= windowMs) {
+        completionsInWindow++;
+        if (result.succeeded) successesInWindow++;
+      }
+    } catch (error) { faults.push(error); }
+  }
+  function offer(i: number, target: number | null) {
+    const a: Arrival = { protocol: i % 2 === 0 ? 'connect' : 'graphql', scheduledMs: target, offeredMs: elapsed(),
+      startedMs: null, completedMs: null, result: 'dispatched' };
+    schedule.push(a);
+    return a;
+  }
+  if (period !== null && windowMs !== null) {
+    for (let i = 0; i < total; i++) {
+      const target = i * period;
+      await sleepUntil(target);
+      const a = offer(i, target);
+      if (a.offeredMs - target >= period) { a.result = 'driver-late'; continue; }
+      if (pending.size >= width) { a.result = 'client-saturated'; continue; }
+      const task = send(a);
+      pending.add(task);
+      void task.then(() => pending.delete(task));
+    }
+    await sleepUntil(windowMs);
+    await Promise.all(pending);
+  } else {
+    await Promise.all(Array.from({ length: width }, async () => {
+      while (next < total) await send(offer(next++, null));
+    }));
+  }
+  if (faults.length) throw new AggregateError(faults, 'Benchmark driver failed to record all dispatched requests');
+  return {
+    mode, configuredRate: rate, plannedOffers: total, observedOffers: schedule.length, requestedWindowMs: windowMs,
+    completionsInWindow: windowMs === null ? null : completionsInWindow,
+    successesInWindow: windowMs === null ? null : successesInWindow,
+    successThroughputInWindow: windowMs === null ? null : successesInWindow * 1000 / windowMs,
+    drainMs: windowMs === null ? null : Math.max(0, elapsed() - windowMs),
+    dispatched: schedule.filter(a => a.result === 'dispatched').length,
+    clientDroppedSaturated: schedule.filter(a => a.result === 'client-saturated').length,
+    clientDroppedLate: schedule.filter(a => a.result === 'driver-late').length, schedule,
+  };
+}
+
 const readMaybe = (file: string) => {
   try { return readFileSync(file, 'utf8').trim(); } catch { return undefined; }
 };
@@ -69,8 +147,9 @@ export function startStrictMeasurement(pid: number, attribution = 'Gateway CLI c
 
 export function reportStrictMeasurement(samples: StrictTiming[], scope: {
   elapsedMs: number; gatewayProcess: unknown; runOrder: 'alternating' | 'alternating waves'; measuredPerProtocol: number;
-  warmupPerProtocol: number; startCadenceMs: number; admissionSequenceBefore: number; admissionSequenceAfter: number;
+  warmupPerProtocol: number; startCadenceMs: number | null; admissionSequenceBefore: number; admissionSequenceAfter: number;
   anchoredThroughBefore: number; anchoredThroughAfter: number | null; auditCaughtUp: boolean; sourceCommit: string | null;
+  scheduler?: Awaited<ReturnType<typeof scheduleStrictRequests>>;
   concurrency?: number; peakClientInFlight?: number; recoveryAnchorProcess?: unknown; recoveryAnchorConfirmedExactFloor?: boolean;
 }) {
   const protocols = Object.fromEntries((['connect', 'graphql'] as const).map(protocol => {
@@ -121,6 +200,6 @@ export function reportStrictMeasurement(samples: StrictTiming[], scope: {
     writeFileSync(process.env.SIGILRAIL_STRICT_BENCH_JSON, JSON.stringify(r, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
   }
   console.log('SIGILRAIL_STRICT_BENCHMARK ' + JSON.stringify({
-    ...r, samples: undefined,
+    ...r, samples: undefined, scheduler: r.scheduler ? { ...r.scheduler, schedule: undefined } : undefined,
   }));
 }

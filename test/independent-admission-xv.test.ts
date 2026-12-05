@@ -18,7 +18,7 @@ import { fetchExecutionWitnessHead, submitExecutionWitnessCheckpointObject } fro
 import { normalizeTrustSnapshot } from '../src/security/trust-store.js';
 import { hash, verifyPublication } from '../src/security/witness-v2.js';
 import { cli, deployment, localCert, port, seal, sha, stop } from './helpers/witness-deployment.js';
-import { reportStrictMeasurement, startStrictMeasurement, type StrictTiming } from './helpers/strict-workload-benchmark.js';
+import { reportStrictMeasurement, scheduleStrictRequests, startStrictMeasurement, type StrictTiming } from './helpers/strict-workload-benchmark.js';
 
 let deployed: Awaited<ReturnType<typeof deployment>> | undefined;
 const children: ChildProcess[] = [];
@@ -369,8 +369,14 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
         peakClientInFlight = Math.max(peakClientInFlight, ++inFlight);
         return run(protocol).finally(() => { inFlight--; });
       };
+      const scheduleMode = anchoredBenchmark ? process.env.SIGILRAIL_ANCHORED_BENCH_MODE ?? 'waves' : 'waves';
+      let scheduler: Awaited<ReturnType<typeof scheduleStrictRequests>> | undefined;
       try {
-        for (let i = 0, wave = 0; i < perProtocol * 2; i += concurrency, wave++) {
+        if (scheduleMode === 'open' || scheduleMode === 'closed') {
+          const rate = scheduleMode === 'open' ? Number(process.env.SIGILRAIL_ANCHORED_BENCH_RATE) : null;
+          scheduler = await scheduleStrictRequests(scheduleMode, rate, concurrency, perProtocol * 2, timed, raw);
+        } else if (scheduleMode !== 'waves') throw new Error('Unknown benchmark mode');
+        else for (let i = 0, wave = 0; i < perProtocol * 2; i += concurrency, wave++) {
           const pace = performance.now();
           const count = Math.min(concurrency, perProtocol * 2 - i);
           const attempts = await Promise.all(Array.from({ length: count }, (_value, offset) =>
@@ -388,19 +394,24 @@ describe.skipIf(process.platform === 'win32')('Phase XV independent execution co
       const afterFloor = journal.admissionFloor()!;
       const independentlyAnchored = recoveryReader ? await fetchExecutionAdmissionRecoveryAnchor(recoveryReader, afterFloor)
         .then(r => r.payload.floor.sequence === afterFloor.sequence && r.payload.floor.digest === afterFloor.digest).catch(() => false) : undefined;
-      reportStrictMeasurement(raw, { ...measured, sourceCommit: commit, runOrder: concurrency === 1 ? 'alternating' : 'alternating waves',
-        measuredPerProtocol: perProtocol, warmupPerProtocol, startCadenceMs: cadence, admissionSequenceBefore: sequenceBefore!,
+      reportStrictMeasurement(raw, { ...measured, sourceCommit: commit, runOrder: concurrency === 1 || scheduler ? 'alternating' : 'alternating waves',
+        measuredPerProtocol: perProtocol, warmupPerProtocol, scheduler, startCadenceMs: scheduler ? null : cadence, admissionSequenceBefore: sequenceBefore!,
         admissionSequenceAfter: afterFloor.sequence, anchoredThroughBefore: auditBefore!,
         anchoredThroughAfter: verifiedHead ?? journal.auditState().receipt?.payload.sequence ?? null, auditCaughtUp: verifiedHead !== undefined,
         ...(anchoredBenchmark ? { concurrency, peakClientInFlight, recoveryAnchorProcess: anchorResources ?? null,
           recoveryAnchorConfirmedExactFloor: independentlyAnchored } : {}) });
       if (anchoredBenchmark) {
-        expect(peakClientInFlight).toBe(concurrency);
+        if (scheduleMode === 'open') expect(peakClientInFlight).toBeLessThanOrEqual(concurrency);
+        else expect(peakClientInFlight).toBe(concurrency);
         expect(raw.filter(t => !t.succeeded && !t.refusal)).toHaveLength(0);
-        if (concurrency === 1) expect(accepted).toBe(perProtocol * 2);
+        if (concurrency === 1 && scheduleMode === 'waves') expect(accepted).toBe(perProtocol * 2);
         else expect(accepted).toBeGreaterThan(0);
-        expect(raw.filter(t => t.protocol === 'connect')).toHaveLength(perProtocol);
-        expect(raw.filter(t => t.protocol === 'graphql')).toHaveLength(perProtocol);
+        expect((scheduler?.schedule ?? raw).filter(t => t.protocol === 'connect')).toHaveLength(perProtocol);
+        expect((scheduler?.schedule ?? raw).filter(t => t.protocol === 'graphql')).toHaveLength(perProtocol);
+        if (scheduler) {
+          expect(scheduler.dispatched).toBe(raw.length);
+          expect(raw.length + scheduler.clientDroppedSaturated + scheduler.clientDroppedLate).toBe(perProtocol * 2);
+        }
         expect(independentlyAnchored).toBe(true);
       } else expect(accepted).toBe(perProtocol * 2);
       expect(verifiedHead).toBeGreaterThanOrEqual(auditTarget);
