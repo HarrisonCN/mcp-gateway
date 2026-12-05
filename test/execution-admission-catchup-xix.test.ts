@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:https';
+import { createSecureContext } from 'node:tls';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -94,9 +95,11 @@ it.skipIf(process.platform === 'win32')('catches up a large anchored Admission V
     const writerProfile = join(dir, 'writer.json'), observer = join(dir, 'reader.json');
     seal(writerProfile, { endpoint: claimEndpoint, ...roots, migrationDigest: migration.migrationDigest });
     seal(observer, { endpoint: readEndpoint, ...roots, migrationDigest: migration.migrationDigest });
+    // The local certificate configures peer verification only; it is not request data.
+    const healthTls = createSecureContext({ ca: readFileSync(tls.certFile), minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3' });
     const health = () => new Promise<number>((resolve, reject) => {
-      const req = request({ host: '127.0.0.1', port: admissionPort, path: '/healthz', ca: readFileSync(tls.certFile),
-        minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', agent: false, signal: AbortSignal.timeout(2000) }, res => {
+      const req = request({ host: '127.0.0.1', port: admissionPort, path: '/healthz', secureContext: healthTls,
+        agent: false, signal: AbortSignal.timeout(2000) }, res => {
         res.resume();
         res.on('end', () => resolve(res.statusCode ?? 0));
       });
