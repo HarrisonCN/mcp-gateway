@@ -77,19 +77,15 @@ curl -fsS http://127.0.0.1:4000/api/v1/health
 
 ## 版本支持
 
-npm 当前发布版本为 **17.1.2**。[GitHub 稳定发行版](https://github.com/HarrisonCN/sigilrail/releases/latest)。
+**[Sigilrail 18.0.0 正式版](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0)**（仅 GitHub）。[查看 GitHub 当前最新发行版](https://github.com/HarrisonCN/sigilrail/releases/latest)。
+[下载已签验的独立安装包](https://github.com/HarrisonCN/sigilrail/releases/download/v18.0.0/winstonsayno-sigilrail-18.0.0.tgz)后，使用 `npm install -g ./winstonsayno-sigilrail-18.0.0.tgz` 安装。这是从本地文件安装，不代表 npm registry 已发布 18.0.0。
 
-| 版本线 | 从哪安装 | 适合什么用途 |
-|---|---|---|
-| 17.x | npm 稳定包；[部署前核对镜像标签](docs/deployment.md#images-and-tags) | 日常 MCP 路由、权限控制与运维 |
-| 18.0 RC | [GitHub 预发布和校验文件](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0-rc.3)；下方 GHCR 精确标签 | 仅用于预发环境和兼容性测试 |
-| 维护版本 | [版本与支持策略](docs/versions.md) | 安全修复回补与迁移 |
-
-```bash
-docker pull ghcr.io/harrisoncn/mcp-gateway:18.0.0-rc.3
-```
-
-上面的已发布预览制品与下方开发代码分开。GitHub 预发布和容器镜像可用，不代表 npm 预发布标签已发布。
+| 渠道 | 实际可用版本 |
+|---|---|
+| GitHub | [18.0.0 正式版、校验值与制品证明](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0) |
+| npm | `@winstonsayno/mcp-gateway@17.1.2`（`latest`）；两个 npm 包均未发布 18.0.0 |
+| 容器 | 18.0.0 未同步发布；[版本与镜像标签](docs/deployment.md#images-and-tags) |
+| 维护版本 | [版本与支持策略](docs/versions.md) |
 
 17 系列由项目所有者决定发布；外部安全审查与专用硬件长稳测试尚未进行。
 参考[发布门禁](docs/release-gates.md)和 [v17 迁移指南](docs/migrating-to-v17.md)。
@@ -102,12 +98,12 @@ Docker、Helm、反向代理和安全加固见[部署指南](docs/deployment.md)
 
 | 阶段 | 能力与边界 |
 |---|---|
-| **18.0 RC 可验证** | 对已配置的 MCP 上游使用经过对端认证的 TLS 1.3 和混合密钥协商。严格模式不接受无法证明的协商结果或经典回退；连接关闭或身份轮换后，旧连接的证据失效。 |
+| **18.0 可验证** | 对已配置的 MCP 上游使用经过对端认证的 TLS 1.3 和混合密钥协商。严格模式不接受无法证明的协商结果或经典回退；连接关闭或身份轮换后，旧连接的证据失效。 |
 | **实验性基础** | 混合 Ed25519 + ML-DSA 签名、按作用域解析策略、版本化内存公钥信任库，以及依赖独立固定公钥和可选外部锚点的离线 v2 检查点验证。它们不代表全链路已执行统一策略、分布式轮换已可用，或日志已证明完整。 |
 | **下一步** | 验证持续审计锚定，并让多副本的密钥轮换和吊销保持一致。再分段把可信证据扩展到入口、Redis、Federation、A2A 和外部服务。 |
 
 混合密钥协商不等同于后量子证书认证。外部代理终止 TLS 时，上游配置也不能证明客户端到网关的链路。
-项目**尚未经过独立第三方安全审计**；18.0 正式版所需的专用机 72 小时长测、同机基线对比和独立审查仍未完成。
+项目**尚未经过独立第三方安全审计**。18.0.0 仅本次 GitHub 发行获准豁免三项[生产资格验收](docs/release-gates.md#1800-github-only-maintainer-exception)，均未记为通过；后续版本不自动沿用。
 
 开发分支已加入可独立运行的混合签名见证服务。[部署、验证与恢复说明](docs/v18/security-distributed-trust-phase7.md)
 

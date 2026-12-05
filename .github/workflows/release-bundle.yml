@@ -150,6 +150,15 @@ jobs:
           manifest_hash="$(sha256sum release-manifest.json | cut -d ' ' -f 1)"
           printf 'GitHub-only stable release by maintainer exception. No npm or container image publication.\n\nProduction qualification is not claimed. Gate A (72-hour dedicated-hardware fault-injection soak), Gate B (fixed-hardware baseline comparison), and Gate C (independent security review with high findings resolved) were expressly waived for this release. None was recorded as passed.\n\nSource: `%s`\n\nTarball SHA-256: `%s`\n\nManifest SHA-256: `%s`\n\n[Workflow run and artifact](%s/%s/actions/runs/%s/artifacts/%s).\n' \
             "$GITHUB_SHA" "$expected" "$manifest_hash" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$ARTIFACT_ID" > release-notes.txt
+          # Use a new directory each time: hashing the input or trusting API
+          # asset metadata would not verify the actual uploaded bytes.
+          verify_uploaded_archive() {
+            local dir
+            dir="$(mktemp -d "$RUNNER_TEMP/sigilrail-readback.XXXXXXXX")"
+            timeout 60s gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+              --pattern "$archive" --dir "$dir"
+            (cd "$dir" && printf '%s  %s\n' "$expected" "$archive" | sha256sum --check --strict)
+          }
           # With GITHUB_TOKEN this event does not launch the standard Docker or registry release workflows.
           # Draft-first avoids exposing a release before the single tarball has been uploaded.
           tag="v$version"
@@ -172,8 +181,10 @@ jobs:
           tag_refs="$(read_exact_tag_refs)"
           jq -e --arg ref "refs/tags/$tag" --arg sha "$GITHUB_SHA" '
             length == 0 or (length == 1 and .[0].ref == $ref and .[0].object.sha == $sha)' <<< "$tag_refs"
+          verify_uploaded_archive
           gh release edit "$tag" --draft=false --prerelease=false --latest=false --repo "$GITHUB_REPOSITORY"
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName,assets,url |
             jq -e --arg archive "$archive" --arg tag "$tag" '
               select((.isDraft | not) and (.isPrerelease | not) and .tagName == $tag and ([.assets[].name] == [$archive]))'
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          verify_uploaded_archive
