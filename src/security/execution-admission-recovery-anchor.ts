@@ -8,7 +8,7 @@ import { loadSqlite } from '../monitor/audit.js';
 import { databasePath, requireRollbackJournal } from './durable-trust.js';
 import {
   admissionScopeAllowed, admissionV1Root, executionAdmissionFloor, executionAdmissionFloorV2, executionAdmissionNonce, executionAdmissionReceiptDigest,
-  executionAdmissionScope, MAX_V2_ADMISSIONS, verifyExecutionAdmissionReceipt,
+  executionAdmissionScope, MAX_V2_ADMISSIONS, prepareExecutionAdmissionReceiptVerifier, verifyExecutionAdmissionReceipt,
   type ExecutionAdmissionFloor, type ExecutionAdmissionReceipt, type ExecutionAdmissionStore,
 } from './execution-admission.js';
 import { canonical, parseHybridPrivateKey } from './pq-documents.js';
@@ -78,8 +78,8 @@ const requestDigest = (kind: 'head' | 'advance', floor: ExecutionAdmissionFloor 
 const floorMatches = (a: ExecutionAdmissionFloor, b: ExecutionAdmissionFloor) => a.sequence === b.sequence && a.digest === b.digest;
 const admissionConfig = (pin: Pin): ExecutionAdmissionStore => ({ db: '', roots: pin.admission, scopes: pin.scopes });
 
-function verifiedEntry(input: unknown, pin: Pin, now: number): Entry {
-  const r = verifyExecutionAdmissionReceipt(input, pin.admission, 2);
+function verifiedEntry(input: unknown, pin: Pin, now: number, verify?: ReturnType<typeof prepareExecutionAdmissionReceiptVerifier>): Entry {
+  const r = verify ? verify(input, 2) : verifyExecutionAdmissionReceipt(input, pin.admission, 2);
   if (r.payload.format !== 2 || r.payload.migrationDigest !== pin.migrationDigest ||
       r.payload.observedAt > now || r.payload.previousReceiptDigest === null || !admissionScopeAllowed(admissionConfig(pin), r.payload)) {
     throw new AnchorConflict('Receipt is not inside the pinned Admission V2 scope');
@@ -139,6 +139,9 @@ export function initializeExecutionAdmissionRecoveryAnchor(file: string) {
 
 function recover(file: string) {
   const { c, pin, key, rootDigest } = setup(file);
+  // Reuse only imported public material from this immutable provisioning. Every receipt
+  // still verifies both signatures and the original scope, time, migration and predecessor.
+  const verify = prepareExecutionAdmissionReceiptVerifier(pin.admission);
   const { db, checkIdentity } = open(c.db, false);
   const history = new Map<number, Entry>(), operations = new Set<string>();
   let current: Entry | undefined;
@@ -157,7 +160,7 @@ function recover(file: string) {
     const now = Date.now();
     for (const row of rows) {
       if (typeof row.body !== 'string') throw new Error('Missing bounded recovery anchor record');
-      const entry = verifiedEntry(JSON.parse(row.body), pin, now);
+      const entry = verifiedEntry(JSON.parse(row.body), pin, now, verify);
       if (entry.floor.sequence !== row.seq || row.body !== canonical(entry.receipt)
         || operations.has(entry.receipt.payload.operationKey)) throw new Error('Invalid canonical recovery anchor history');
       if (current) successor(current, entry);
@@ -195,7 +198,7 @@ function recover(file: string) {
       let previous = history.get(req.expected.sequence)!;
       const batch = new Set<string>();
       const entries = req.receipts.map(input => {
-        const entry = verifiedEntry(input, pin, now);
+        const entry = verifiedEntry(input, pin, now, verify);
         successor(previous, entry);
         previous = entry;
         const operation = entry.receipt.payload.operationKey;
