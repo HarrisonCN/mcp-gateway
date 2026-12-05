@@ -116,3 +116,22 @@ The cutover marker is part of the local trusted storage boundary, not a new
 independent authority. This does not detect a coordinated rollback of all
 custodians. The independent receipt anchor and independent byte pins retain
 their existing scope.
+
+### Further offline rotations within the V2 envelope
+
+A successor with a recorded, path-bound cutover can itself be frozen by the same
+activation command once it has an additional complete sealed segment. Export
+that new hot segment with `export-v2-segment ... --archive-pins <current-pins>`
+against the stopped successor. Keep the existing ordered archive list unchanged,
+append the independently retained new pin, and use that full list with the new
+retained terminal for activation. The operation must strictly extend the old
+prefix. New markers bind the predecessor rotation, generation and old prefix;
+frozen old-generation writers remain ineligible. Legacy marker v1 remains
+readable but is not eligible for this repeated rotation command.
+
+This enables multiple physical generations inside the original four-segment
+Admission V2 and anchor capacity, not a larger protocol limit. New operators must
+not use the physical archive pins as a substitute for independent receipt
+anchoring. No independent archive-directory signing or cross-host fencing is asserted.
+After a successor has itself been frozen, retrying its predecessor's original
+activation command will refuse. It is not a query for the latest generation.

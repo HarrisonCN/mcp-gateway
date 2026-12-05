@@ -38,10 +38,11 @@ type Signed<T> = { payload: T; signature: HybridSignature };
 type Entry = { receipt: ExecutionAdmissionReceipt; digest: string };
 type State = { migration: Signed<Migration>; migrationDigest: string; entries: Entry[]; byOperation: Map<string, Entry>;
   manifestHead: string | null; sealed: number; manifestDigests: string[]; cutover?: Cutover };
+type RotationLineage = { generation: number; predecessor: string; sourceArchiveDigests: string[] };
 type Cutover = { format: 1; kind: 'frozen'; endpoint: ExecutionAdmissionFloor } |
   { format: 1; kind: 'successor'; endpoint: ExecutionAdmissionFloor; archiveDigests: string[] } |
-  { format: 2; kind: 'frozen'; endpoint: ExecutionAdmissionFloor; rotation: string; published: boolean } |
-  { format: 2; kind: 'successor'; endpoint: ExecutionAdmissionFloor; archiveDigests: string[]; rotation: string; destination: string };
+  { format: 2; kind: 'frozen'; endpoint: ExecutionAdmissionFloor; rotation: string; published: boolean; lineage?: RotationLineage } |
+  { format: 2; kind: 'successor'; endpoint: ExecutionAdmissionFloor; archiveDigests: string[]; rotation: string; destination: string; lineage?: RotationLineage };
 export type ExecutionAdmissionV2Store = ExecutionAdmissionStore & { migrationFloor: ExecutionAdmissionFloor; expectedMigrationDigest?: string; archivePins?: readonly DetachedAdmissionV2Pin[] };
 type V2Store = ExecutionAdmissionV2Store;
 export type DetachedAdmissionV2Verification = Pick<V2Store, 'roots' | 'scopes' | 'migrationFloor'> & { expectedMigrationDigest: string };
@@ -113,7 +114,7 @@ function append(state: State, next: Entry) {
   state.byOperation.set(key, next);
 }
 
-function replay(db: SqliteDatabase, cfg: V2Store): State {
+function replay(db: SqliteDatabase, cfg: V2Store, extendingArchivePins = false): State {
   const verifyReceipt = prepareExecutionAdmissionReceiptVerifier(cfg.roots);
   const integrity = db.prepare('PRAGMA quick_check(1)').all();
   if (integrity.length !== 1 || integrity[0]?.quick_check !== 'ok') throw new Error('Admission V2 integrity check failed');
@@ -127,15 +128,35 @@ function replay(db: SqliteDatabase, cfg: V2Store): State {
   if (cutoverTable) {
     const raw = parseBody(db.prepare('SELECT ' + boundedBody + ' FROM admission_cutover WHERE id=1').all()[0]) as Cutover | null;
     const endpoint = executionAdmissionFloorV2.parse(raw?.endpoint);
-    const lifecycle = raw?.format === 2 ? { format: 2, rotation: digestHex.parse(raw.rotation) } : { format: 1 };
+    const lineage = raw?.format === 2 ? raw.lineage : undefined;
+    if (lineage && (!Number.isSafeInteger(lineage.generation) || lineage.generation < 2 ||
+        lineage.generation > MAX_SEGMENTS || !Array.isArray(lineage.sourceArchiveDigests) ||
+        lineage.sourceArchiveDigests.length < 1 || lineage.sourceArchiveDigests.length >= MAX_SEGMENTS ||
+        !equal(lineage, { generation: lineage.generation, predecessor: digestHex.parse(lineage.predecessor),
+          sourceArchiveDigests: lineage.sourceArchiveDigests.map(x => digestHex.parse(x)) }))) {
+      throw new Error('Invalid admission rotation lineage');
+    }
+    const lifecycle = raw?.format === 2
+      ? { format: 2, rotation: digestHex.parse(raw.rotation), ...(lineage ? { lineage } : {}) } : { format: 1 };
+    function verifyArchives(digests: string[]) {
+      const pins = extendingArchivePins ? cfg.archivePins?.slice(0, digests.length) : cfg.archivePins;
+      if (!pins || !cfg.expectedMigrationDigest || !equal(digests, pins.map(pin => pin.digest))) {
+        throw new Error('Admission V2 cutover requires its original archive content pins');
+      }
+      return openDetachedAdmissionV2History({ ...cfg, expectedMigrationDigest: cfg.expectedMigrationDigest }, pins).replayRows();
+    }
     if (raw?.kind === 'frozen' && (raw.format === 1 || typeof raw.published === 'boolean') &&
         equal(raw, { ...lifecycle, kind: 'frozen', endpoint, ...(raw.format === 2 ? { published: raw.published } : {}) })) {
       cutover = raw;
-    } else if (raw?.kind === 'successor' && cfg.archivePins && cfg.expectedMigrationDigest &&
-        equal(raw, { ...lifecycle, kind: 'successor', endpoint, archiveDigests: cfg.archivePins.map(pin => pin.digest),
+      if (lineage) detached = verifyArchives(lineage.sourceArchiveDigests);
+    } else if (raw?.kind === 'successor' && Array.isArray(raw.archiveDigests) &&
+        raw.archiveDigests.length >= 1 && raw.archiveDigests.length <= MAX_SEGMENTS &&
+        (!lineage || (lineage.sourceArchiveDigests.length < raw.archiveDigests.length &&
+          equal(lineage.sourceArchiveDigests, raw.archiveDigests.slice(0, lineage.sourceArchiveDigests.length)))) &&
+        equal(raw, { ...lifecycle, kind: 'successor', endpoint, archiveDigests: raw.archiveDigests,
           ...(raw.format === 2 ? { destination: digestHex.parse(raw.destination) } : {}) })) {
       cutover = raw;
-      detached = openDetachedAdmissionV2History({ ...cfg, expectedMigrationDigest: cfg.expectedMigrationDigest }, cfg.archivePins).replayRows();
+      detached = verifyArchives(raw.archiveDigests);
     } else {
       throw new Error('Admission V2 cutover requires its original archive content pins');
     }
@@ -366,21 +387,37 @@ export function activateExecutionAdmissionV2Archive(cfg: V2Store, output: string
     try {
       source.exec('BEGIN EXCLUSIVE');
       checkIdentity();
-      const state = replay(source, cfg), endpoint = executionAdmissionFloorV2.parse(cfg.retainedFloor);
+      const state = replay(source, cfg, true), endpoint = executionAdmissionFloorV2.parse(cfg.retainedFloor);
       if (endpoint.sequence !== state.entries.length || endpoint.sequence <= cfg.migrationFloor.sequence ||
           state.manifestDigests[archive.range.segments - 1] !== archive.range.manifestDigest) {
         throw new Error('Archive cutover requires a complete source and exact sealed prefix');
       }
       requireFloor(state, { sequence: archive.range.last, digest: archive.range.receiptDigest });
       const archiveDigests = pins.map(pin => pin.digest);
+      const old = state.cutover;
+      let lineage: RotationLineage | undefined;
+      if (old?.kind === 'successor') {
+        if (old.format !== 2 || old.destination !== hash(resolve(cfg.db))) {
+          throw new Error('Only a path-bound resumable successor can rotate again');
+        }
+        lineage = { generation: (old.lineage?.generation ?? 1) + 1,
+          predecessor: old.rotation, sourceArchiveDigests: old.archiveDigests };
+      } else if (old?.kind === 'frozen' && old.format === 2) {
+        lineage = old.lineage;
+      }
+      if (lineage && (lineage.generation > MAX_SEGMENTS || lineage.sourceArchiveDigests.length >= archiveDigests.length ||
+          !equal(lineage.sourceArchiveDigests, archiveDigests.slice(0, lineage.sourceArchiveDigests.length)))) {
+        throw new Error('A repeated cutover must extend its exact sealed archive prefix');
+      }
       const rotation = hash({ domain: 'sigilrail-admission-offline-rotation:v1', source: resolve(cfg.db), destination: path,
-        migration: state.migrationDigest, endpoint, archiveDigests });
-      const frozen = { format: 2, kind: 'frozen', endpoint, rotation, published: false } as const;
+        migration: state.migrationDigest, endpoint, archiveDigests, ...(lineage ? { lineage } : {}) });
+      const frozen = { format: 2, kind: 'frozen', endpoint, rotation, published: false, ...(lineage ? { lineage } : {}) } as const;
       const publication = { ...frozen, published: true } as const;
-      const expected = { format: 2, kind: 'successor', endpoint, archiveDigests, rotation, destination: hash(path) } as const;
-      const previouslyPublished = equal(state.cutover ?? null, publication);
-      const resuming = previouslyPublished || equal(state.cutover ?? null, frozen);
-      if (state.cutover && !resuming) {
+      const expected = { format: 2, kind: 'successor', endpoint, archiveDigests, rotation,
+        destination: hash(path), ...(lineage ? { lineage } : {}) } as const;
+      const previouslyPublished = equal(old ?? null, publication);
+      const resuming = previouslyPublished || equal(old ?? null, frozen);
+      if (old?.kind === 'frozen' && !resuming) {
         throw new Error('Archive cutover needs an unfrozen source or the exact recorded rotation');
       }
       const result = { sequence: endpoint.sequence, digest: endpoint.digest, detachedThrough: archive.range.last };
@@ -504,8 +541,12 @@ export function activateExecutionAdmissionV2Archive(cfg: V2Store, output: string
       assertDirectory();
       checkIdentity();
       if (!resuming) {
-        source.exec(CUTOVER_DDL);
-        source.prepare('INSERT INTO admission_cutover VALUES (1, ?)').run(canonical(frozen));
+        if (!old) {
+          source.exec(CUTOVER_DDL);
+          source.prepare('INSERT INTO admission_cutover VALUES (1, ?)').run(canonical(frozen));
+        } else {
+          source.prepare('UPDATE admission_cutover SET body=? WHERE id=1').run(canonical(frozen));
+        }
       }
       source.exec('COMMIT');
       checkIdentity();
