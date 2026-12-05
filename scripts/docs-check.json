@@ -13,7 +13,7 @@
   ],
   "prerelease": {
     "tag": "pq-rc",
-    "version": "18.0.0-rc.4",
+    "version": "18.0.0-rc.5",
     "stable": "17.1.2"
   },
   "historical": [

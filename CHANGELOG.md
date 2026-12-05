@@ -42,6 +42,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 See the [post-quantum security foundation](docs/v18/security-foundation.md) for migration details.
 
+## [18.0.0-rc.5]
+
+- Resume an offline Admission V2 archive cutover after the source has been frozen without reopening the old writer.
+- Repeat offline physical rotation across verified V2 successors within the existing sequence and storage limits.
+- Opt in to bounded independent recovery-anchor catch-up. Unfinished catch-up still blocks strict new activation.
+- Add a strict anchored benchmark. The published package does not claim a production performance gain or qualification.
+
 ## [18.0.0-rc.4]
 
 Staging candidate only. Stable npm distribution tags, package and image names, and configuration schema version are unchanged. Production assurance gates A–C remain open.
