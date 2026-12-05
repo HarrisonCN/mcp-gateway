@@ -88,7 +88,7 @@ jobs:
     if: inputs.github_only && inputs.channel == 'latest' && github.ref == 'refs/heads/main' && github.repository == 'HarrisonCN/sigilrail'
     needs: [prepare, attest]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     concurrency:
       group: sigilrail-github-only-v18.0.0
       cancel-in-progress: false
@@ -123,10 +123,29 @@ jobs:
               .sha256 | select(type == "string" and test("^[a-f0-9]{64}$"))] |
             select(length == 1) | .[0]' release-manifest.json)"
           printf '%s  %s\n' "$expected" "$archive" | sha256sum --check --strict
+          # TUF authenticates the roots independently of the artifact and its
+          # attestation. Explicit files make retrieval failures distinguishable
+          # from cryptographic or source-identity verification failures.
+          export XDG_CACHE_HOME="$RUNNER_TEMP/sigilrail-gh-cache"
+          mkdir -m 0700 "$XDG_CACHE_HOME"
+          gh --version
+          echo "Fetching authenticated Sigstore trust roots"
+          timeout 90s gh attestation trusted-root > trusted-root.jsonl
+          jq -se 'length > 0' trusted-root.jsonl >/dev/null
           for asset in release-manifest.json "$archive"; do
-            gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" \
+            echo "Fetching provenance for $asset"
+            digest="$(sha256sum "$asset" | cut -d ' ' -f 1)"
+            bundle="sha256:$digest.jsonl"
+            timeout 45s gh attestation download "$asset" --repo "$GITHUB_REPOSITORY" \
+              --predicate-type https://slsa.dev/provenance/v1 --limit 30
+            test -s "$bundle"
+            echo "Verifying provenance for $asset"
+            timeout 45s gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-bundle.yml" \
-              --source-digest "$GITHUB_SHA" --source-ref refs/heads/main --deny-self-hosted-runners
+              --source-digest "$GITHUB_SHA" --source-ref refs/heads/main --deny-self-hosted-runners \
+              --bundle "$bundle" --custom-trusted-root trusted-root.jsonl --format json > verified.json
+            jq -e 'type == "array" and length > 0' verified.json >/dev/null
+            printf 'Verified provenance: %s sha256:%s\n' "$asset" "$digest"
           done
           manifest_hash="$(sha256sum release-manifest.json | cut -d ' ' -f 1)"
           printf 'GitHub-only stable release by maintainer exception. No npm or container image publication.\n\nProduction qualification is not claimed. Gate A (72-hour dedicated-hardware fault-injection soak), Gate B (fixed-hardware baseline comparison), and Gate C (independent security review with high findings resolved) were expressly waived for this release. None was recorded as passed.\n\nSource: `%s`\n\nTarball SHA-256: `%s`\n\nManifest SHA-256: `%s`\n\n[Workflow run and artifact](%s/%s/actions/runs/%s/artifacts/%s).\n' \
