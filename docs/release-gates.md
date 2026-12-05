@@ -107,7 +107,10 @@ soak, equivalent fixed-hardware performance comparison and external audit
 were not completed and are not represented as passed. This is not a
 production qualification or a change to the default gates for future releases.
 Only the verified Sigilrail tarball is published to GitHub; npm and container
-channels remain unchanged. The required Actions checks, exact source binding
+channels remain unchanged. Deployment examples and the Helm chart keep their
+existing registry version. The operator keeps its previous image tag until a
+container is published for this version; set the workload image explicitly
+if you intend to deploy a different build. The required Actions checks, exact source binding
 and artifact attestation are not waived.
 
 ## v15 gates
