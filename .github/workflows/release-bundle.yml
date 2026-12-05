@@ -114,12 +114,12 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
           cd "$RELEASE_DIR"
           version="$(jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
-            select(.commit == $sha and .repository == $repo and .channel == "pq-rc") | .version |
+            select(.format == 1 and .commit == $sha and .repository == $repo and .channel == "pq-rc") | .version |
             select(type == "string" and test("^[0-9]+[.][0-9]+[.][0-9]+-rc[.][0-9]+$"))' release-manifest.json)"
           archive="winstonsayno-sigilrail-$version.tgz"
           test -f "$archive"
           expected="$(jq -er --arg filename "$archive" '
-            [.packages[] | select(.name == "@winstonsayno/sigilrail" and .filename == $filename) |
+            [.artifacts[] | select(.name == "@winstonsayno/sigilrail" and .filename == $filename) |
               .sha256 | select(type == "string" and test("^[a-f0-9]{64}$"))] |
             select(length == 1) | .[0]' release-manifest.json)"
           printf '%s  %s\n' "$expected" "$archive" | sha256sum --check --strict
