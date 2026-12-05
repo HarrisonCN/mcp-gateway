@@ -11,6 +11,7 @@ export type StrictTiming = {
   phase: 'challenge' | 'proof' | 'call';
   status?: number;
   succeeded: boolean;
+  refusal?: 'workload-independent-admission-busy' | 'workload-queue-full';
 };
 
 const readMaybe = (file: string) => {
@@ -32,7 +33,7 @@ function timing(values: number[]) {
   return { n: values.length, p50Ms: at(.5), p95Ms: at(.95), p99Ms: at(.99) };
 }
 
-export function startStrictMeasurement(pid: number) {
+export function startStrictMeasurement(pid: number, attribution = 'Gateway CLI child only; excludes benchmark driver and separate authority/witness/upstream processes') {
   let ticksPerSecond: number | undefined;
   if (process.platform === 'linux') {
     try {
@@ -56,7 +57,7 @@ export function startStrictMeasurement(pid: number) {
       return {
         elapsedMs,
         gatewayProcess: first && last ? {
-          attribution: 'Gateway CLI child only; excludes benchmark driver and separate authority/witness/upstream processes',
+          attribution,
           cpuMs: ticksPerSecond && last.ticks >= first.ticks ? (last.ticks - first.ticks) * 1000 / ticksPerSecond : null,
           cpuTickHz: ticksPerSecond ?? null, rssBeforeBytes: first.rss, rssAfterBytes: last.rss,
           sampledPeakRssBytes: peak, rssSamples: sampled, targetRssIntervalMs: 100,
@@ -67,15 +68,19 @@ export function startStrictMeasurement(pid: number) {
 }
 
 export function reportStrictMeasurement(samples: StrictTiming[], scope: {
-  elapsedMs: number; gatewayProcess: unknown; runOrder: 'alternating'; measuredPerProtocol: number;
+  elapsedMs: number; gatewayProcess: unknown; runOrder: 'alternating' | 'alternating waves'; measuredPerProtocol: number;
   warmupPerProtocol: number; startCadenceMs: number; admissionSequenceBefore: number; admissionSequenceAfter: number;
   anchoredThroughBefore: number; anchoredThroughAfter: number | null; auditCaughtUp: boolean; sourceCommit: string | null;
+  concurrency?: number; peakClientInFlight?: number; recoveryAnchorProcess?: unknown; recoveryAnchorConfirmedExactFloor?: boolean;
 }) {
   const protocols = Object.fromEntries((['connect', 'graphql'] as const).map(protocol => {
     const observations = samples.filter(s => s.protocol === protocol);
     const ok = observations.filter(s => s.succeeded);
     return [protocol, {
-      attempted: observations.length, succeeded: ok.length, errors: observations.length - ok.length,
+      attempted: observations.length, succeeded: ok.length, nonSuccess: observations.length - ok.length,
+      errors: observations.filter(s => !s.succeeded && !s.refusal).length,
+      knownRefusals: observations.filter(s => s.refusal).length,
+      unexpectedErrors: observations.filter(s => !s.succeeded && !s.refusal).length,
       challenge: timing(ok.map(s => s.challengeMs)),
       clientProof: timing(ok.flatMap(s => s.clientProofMs === undefined ? [] : [s.clientProofMs])),
       call: timing(ok.flatMap(s => s.callMs === undefined ? [] : [s.callMs])),
@@ -84,11 +89,14 @@ export function reportStrictMeasurement(samples: StrictTiming[], scope: {
   }));
   const r = {
     qualification: 'opt-in dependency-local small sample; not a capacity, load, or stability qualification',
-    resourceIsolation: 'all fixture processes colocated; only Gateway PID CPU/RSS attributed',
+    resourceIsolation: scope.concurrency
+      ? 'all fixture processes colocated; Gateway and Recovery Anchor PID resources attributed separately'
+      : 'all fixture processes colocated; only Gateway PID CPU/RSS attributed',
     monotonicClock: 'performance.now; nearest-rank percentiles use successful operations only',
     security: ['native Ed25519+ML-DSA-65 client proof', 'live independent authority and trust witness',
       'V2 admission over pinned TLS with retained floor', 'real Connect and GraphQL upstream fixtures',
-      'local execution journal and continuous independently witnessed checkpoint policy'],
+      'local execution journal and continuous independently witnessed checkpoint policy',
+      ...(scope.concurrency ? ['independent Recovery Anchor must confirm the exact V2 admission receipt before new activation'] : [])],
     runtime: { node: process.version, openssl: process.versions.openssl, sqlite: process.versions.sqlite ?? null,
       platform: process.platform, arch: process.arch, kernel: release(),
       cpuModel: cpus()[0]?.model, availableParallelism: availableParallelism(),
@@ -96,7 +104,15 @@ export function reportStrictMeasurement(samples: StrictTiming[], scope: {
     ...scope,
     attempted: samples.length,
     succeeded: samples.filter(s => s.succeeded).length,
-    errors: samples.filter(s => !s.succeeded).length,
+    nonSuccess: samples.filter(s => !s.succeeded).length,
+    errors: samples.filter(s => !s.succeeded && !s.refusal).length,
+    knownRefusals: samples.filter(s => s.refusal).length,
+    unexpectedErrors: samples.filter(s => !s.succeeded && !s.refusal).length,
+    refusalBreakdown: {
+      independentAdmissionBusy: samples.filter(s => s.refusal === 'workload-independent-admission-busy').length,
+      schedulerQueueFull: samples.filter(s => s.refusal === 'workload-queue-full').length,
+    },
+    attemptedOperationsPerSecond: samples.length * 1000 / scope.elapsedMs,
     successfulOperationsPerSecond: samples.filter(s => s.succeeded).length * 1000 / scope.elapsedMs,
     protocols,
     samples,

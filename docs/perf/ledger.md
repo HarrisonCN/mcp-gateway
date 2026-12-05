@@ -85,3 +85,66 @@ measured benefit and functional/security equivalence justify them.
   signed history at different sizes and the public key import optimization.
   V1 results remain independent. Replay speedup applies to one verified
   history workload, not serving or authorization latency.
+
+## XIX / H2 strict anchored concurrency
+
+- **Production baseline:** [2de15e2](https://github.com/HarrisonCN/sigilrail/commit/2de15e20bb3557ef02ddf3ef2cb6ea4015509ee8).
+  Runner and test changes only. Use `node bench/h2-strict-concurrent.mjs
+  --concurrency 4 --samples 16 --out ./strict-h2-width4.json`. Widths 1/2/4
+  start one wave every 650 ms when the previous wave has finished; width 8
+  uses 1100 ms to respect the existing proof budgets. Do not compare widths
+  as equal offered load or claim a saturated capacity.
+- **Method:** actual loopback Gateway, Trust Authority and Witness, Execution
+  Witness, migrated Admission V2, separate Recovery Anchor and Connect +
+  non-idempotent GraphQL fixture processes. Native hybrid signatures, exact
+  independent admission and recovery floor, continuous audit and unmodified
+  runtime limits. Four serial warmups, then alternating waves; no timed
+  retry. Successful effects are counted independently and must match
+  accepted results; final audit coverage and fresh signed Recovery Anchor
+  floor must agree with the Gateway.
+- **Initial measured width 4:** 32 attempts, 8 accepted, 24 expected
+  non-retryable admission-busy 429 responses, zero unexpected errors.
+  4.608 s elapsed, 1.736 accepted ops/s (paced fixture observation).
+  End-to-end P50/P95/P99: Connect 54.574/306.104/306.104 ms (n=3),
+  GraphQL 54.124/86.352/86.352 ms (n=5). Such small tails are sample
+  maxima, not reliable production quantiles. Admission floor 6→14 and
+  independent execution checkpoint coverage 12→39.
+- **Resources:** Linux x64, Node 24.22.3, OpenSSL 3.5.9, SQLite 3.54.1,
+  AMD EPYC 9V74, effectively nine available threads. Gateway PID CPU
+  700 ms, sampled peak RSS 195,448,832 bytes; separate Recovery Anchor
+  PID CPU 170 ms and sampled peak RSS 124,854,272 bytes, 47 samples
+  each. Colocated processes contend for host resources; CPU is not
+  whole-system and sampled RSS is not VmHWM. Gateway event-loop delay,
+  saturation and dedicated hardware are unmeasured.
+- **Evidence boundaries:** early controlled fixture with no before/after
+  runtime change, no speedup ratio. The benchmark does not establish a
+  capacity limit, detached storage durability, independent production
+  operations, or a release gate. It does not weaken policy to increase
+  accepted throughput.
+
+  Additional independent fixture runs (pace and sample sizes vary; elapsed
+  runs through the final response, so short-run rates have end effects):
+
+  | Width |  Attempted / accepted / expected refusal / unexpected | Elapsed | Achieved accepted/s | End-to-end P50/P95/P99 ms (Connect; GraphQL) | Gateway / Anchor sampled CPU ms | Gateway / Anchor sampled peak RSS bytes |
+  |---:|---|---:|---:|---|---|---|
+  | 1 | 16 / 16 / 0 / 0 | 9.794 s | 1.634 | 40.863/71.044/71.044 (n=8); 40.860/103.139/103.139 (n=8) | 1160 / 220 | 160,854,016 / 124,108,800 |
+  | 2 | 16 / 8 / 8 / 0 | 4.591 s | 1.743 | 35.658/48.476/48.476 (n=4); 39.615/59.325/59.325 (n=4) | 370 / 130 | 173,625,344 / 124,882,944 |
+  | 4, repeat | 32 / 8 / 24 / 0 | 4.605 s | 1.737 | 50.900/55.491/55.491 (n=4); 51.777/58.717/58.717 (n=4) | 470 / 80 | 174,366,720 / 123,531,264 |
+  | 8 | 16 / 2 / 14 / 0 | 1.155 s | 1.731 | 66.623/66.623/66.623 (n=1); 54.473/54.473/54.473 (n=1) | 190 / 30 | 155,193,344 / 118,546,432 |
+
+  Measured peak client in-flight matched the selected width on the
+  parameterized runs. All expected refusals were admission-busy;
+  there were no scheduler-queue-full responses in these samples. Each
+  profile verified the independently signed recovery floor and audit
+  catch-up. Do not rank concurrency levels by the rates or the single
+  width-8 latency sample. The offered wave cadence and short-run
+  timing denominators differ. The two width-4 runs also demonstrate
+  tail variability at the same stated pace.
+
+- **Separate startup diagnostic (not deployed):** draft [PR #326](https://github.com/HarrisonCN/sigilrail/pull/326),
+  candidate [8a2d2b7](https://github.com/HarrisonCN/sigilrail/commit/8a2d2b7705e2f008afa63b02141252a82497c6ea)
+  evaluated local startup with 1,024 signed receipts. Median wall
+  466.86→458.65 ms (candidate faster in 6/9 pairs) and 493.27→468.95 ms
+  (faster in 5/9) across two series. Both candidate median RSS readings
+  increased. This independent startup experiment did not change H2's
+  production source, has no end-to-end gain claim, and remains experimental.
