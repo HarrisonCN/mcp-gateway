@@ -29,7 +29,8 @@
     "npm",
     "maven-central",
     "Release bundle preparation",
-    "Release bundle attestation"
+    "Release bundle attestation",
+    "GitHub-only prerelease"
   ],
   "evidence": {
     "repositoryId": 1190467787,
@@ -134,7 +135,8 @@
         "path": ".github/workflows/release-bundle.yml",
         "informational": [
           "Release bundle preparation",
-          "Release bundle attestation"
+          "Release bundle attestation",
+          "GitHub-only prerelease"
         ]
       }
     ]
