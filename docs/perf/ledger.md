@@ -148,3 +148,35 @@ measured benefit and functional/security equivalence justify them.
   (faster in 5/9) across two series. Both candidate median RSS readings
   increased. This independent startup experiment did not change H2's
   production source, has no end-to-end gain claim, and remains experimental.
+
+### H2.1: offered-load pilot on the 18.0.0 runtime
+
+- **Production baseline:** `23f67b7f96456c2bbe6f3afc363d5471be181edf`.
+  **Harness measured:** `e9fc33cc287dfd87e57342e32e92eed38647d542`;
+  the source runtime is unchanged. Lockfile SHA-256
+  `3f8736b1c520ba925ea8b9237c4cebbdfbd01f42e83223ae0852362fbbbfe2da`.
+  Shared Linux x64, AMD EPYC 9V74, Node 24.22.3, OpenSSL 3.5.9, SQLite
+  3.54.1. Existing strict controls, real local TLS, storage and witnesses.
+- Reproduce with `node bench/h2-strict-concurrent.mjs --mode open --rate 1 --concurrency 4 --samples 8 --out open1.json`.
+  Open-loop uses a monotonic fixed arrival plan and records late and
+  saturated client drops separately. Closed-loop replaces a slot when a
+  request completes; legacy waves remain the default. No retry or
+  backfilled arrivals. Raw JSON preserves offers, dispatch and completion
+  times, successful and refused work, driver drops, and the difference
+  between the offered window and post-window drain.
+- **Pilot** (16 offers, 8 per protocol, maximum 4 client operations in flight):
+
+  | Mode | Offered / dispatched / successful | Known refusals / unexpected errors | Connect / GraphQL success P99 | Assessment |
+  |---|---:|---:|---:|---|
+  | Open, 1/s | 16 / 16 / 16 | 0 / 0 | 76.795 / 46.951 ms | 1.00 successful op/s; integration assertions passed |
+  | Open, 2/s | 16 / 16 / 16 | 0 / 0 | 65.635 / 43.746 ms | 2.00 successful ops/s; integration assertions passed |
+  | Open, 4/s | 16 / 16 / 15 | 0 / 1 (503) | 50.880 / 43.327 ms | 3.75 successful ops/s observed; run failed |
+  | Open, 8/s | 16 / 16 / 7 | 0 / 9 (503) | 51.444 / 67.518 ms | 3.49 successful ops/s observed; run failed |
+  | Closed, width 4 | 16 / 16 / 2 | 9 / 5 (403) | 73.602 / n/a | Run failed; short burst, not sustained throughput |
+
+  These saw no driver drops. For the passing 1/s pilot, Gateway / Anchor
+  CPU were 1,270 / 140 ms, sampled peak RSS 157,384,704 / 123,985,920 bytes.
+  CPU excludes other processes. Success-only tail estimates at this
+  sample size are maxima, and raw arrival traces are needed to measure
+  delay before dispatch. Failed runs are diagnostic only. This is not a
+  production saturation ceiling, optimization multiplier, or gate pass.
