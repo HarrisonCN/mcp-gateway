@@ -80,7 +80,7 @@ The [online dashboard demo](https://harrisoncn.github.io/sigilrail/dashboard/) u
 
 ## Supported versions
 
-**[Latest stable GitHub release: Sigilrail 18.0.0](https://github.com/HarrisonCN/sigilrail/releases/latest)** (GitHub only).
+**[Sigilrail 18.0.0 stable](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0)** (GitHub only). [Current GitHub Latest](https://github.com/HarrisonCN/sigilrail/releases/latest).
 [Download the attested standalone tarball](https://github.com/HarrisonCN/sigilrail/releases/download/v18.0.0/winstonsayno-sigilrail-18.0.0.tgz) and install it with `npm install -g ./winstonsayno-sigilrail-18.0.0.tgz`. This installs a local file; it does not fetch 18.0.0 from npm.
 
 | Channel | Available release |

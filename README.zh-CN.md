@@ -77,7 +77,7 @@ curl -fsS http://127.0.0.1:4000/api/v1/health
 
 ## 版本支持
 
-**[GitHub 最新正式版：Sigilrail 18.0.0](https://github.com/HarrisonCN/sigilrail/releases/latest)**（仅 GitHub）。
+**[Sigilrail 18.0.0 正式版](https://github.com/HarrisonCN/sigilrail/releases/tag/v18.0.0)**（仅 GitHub）。[查看 GitHub 当前最新发行版](https://github.com/HarrisonCN/sigilrail/releases/latest)。
 [下载已签验的独立安装包](https://github.com/HarrisonCN/sigilrail/releases/download/v18.0.0/winstonsayno-sigilrail-18.0.0.tgz)后，使用 `npm install -g ./winstonsayno-sigilrail-18.0.0.tgz` 安装。这是从本地文件安装，不代表 npm registry 已发布 18.0.0。
 
 | 渠道 | 实际可用版本 |
