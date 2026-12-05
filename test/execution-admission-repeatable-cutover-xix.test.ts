@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { claimExecutionAdmission, startExecutionAdmissionService } from '../src/security/execution-admission-service.js';
-import { activateExecutionAdmissionV2Archive, ADMISSION_SEGMENT_CAPACITY, migrateExecutionAdmissionV2, openExecutionAdmissionV2 } from '../src/security/execution-admission-v2.js';
+import { activateExecutionAdmissionV2Archive, ADMISSION_SEGMENT_CAPACITY, inspectExecutionAdmissionV2Generation, migrateExecutionAdmissionV2, openExecutionAdmissionV2, verifyExecutionAdmissionV2Generation } from '../src/security/execution-admission-v2.js';
 import { exportDetachedAdmissionV2Segment } from '../src/security/execution-admission-v2-archive.js';
 import { executionAdmissionReceiptDigest, executionAdmissionTransaction, initializeExecutionAdmission, type ExecutionAdmissionReceipt } from '../src/security/execution-admission.js';
 import { hybridKeygen } from '../src/security/pq.js';
@@ -50,6 +50,10 @@ it.skipIf(process.platform === 'win32')('rotates through three physical database
     const generation2 = { ...base, db: join(dir, 'second.db'), archivePins: [pin1], retainedFloor: floor(terminalA) };
     expect(activateExecutionAdmissionV2Archive({ ...base, archivePins: [pin1], retainedFloor: floor(terminalA) }, generation2.db))
       .toMatchObject({ sequence: 513, detachedThrough: 513 });
+    const catalog2 = inspectExecutionAdmissionV2Generation(generation2);
+    expect(catalog2).toMatchObject({ status: 'Observed', catalog: { generation: 1, predecessorRotation: null,
+      cutoverEndpoint: floor(terminalA), archives: [{ contentDigest: pin1.digest }] }, verifiedHead: floor(terminalA) });
+    expect(verifyExecutionAdmissionV2Generation(generation2, catalog2.catalogDigest).status).toBe('MatchedExternalPin');
     writer = openExecutionAdmissionV2(generation2, key.privateKey);
     const secondReceipt = writer.decide(hotKey, undefined, true).receipt!;
     let terminalB = secondReceipt;
@@ -89,6 +93,16 @@ it.skipIf(process.platform === 'win32')('rotates through three physical database
     expect(() => openExecutionAdmissionV2(base, key.privateKey)).toThrow('permanently frozen');
     expect(() => openExecutionAdmissionV2(generation2, key.privateKey)).toThrow('permanently frozen');
     expect(() => openExecutionAdmissionV2({ ...generation3, archivePins: [pin1] }, key.privateKey)).toThrow('original archive content pins');
+    const catalog3 = inspectExecutionAdmissionV2Generation(generation3);
+    expect(catalog3).toMatchObject({ status: 'Observed', catalog: { generation: 2,
+      predecessorRotation: catalog2.catalog.rotation, predecessorArchiveDigests: [pin1.digest],
+      cutoverEndpoint: floor(terminalB), archives: [{ contentDigest: pin1.digest }, { contentDigest: pin2.digest }] },
+      verifiedHead: floor(terminalB) });
+    expect(() => verifyExecutionAdmissionV2Generation(generation3, catalog2.catalogDigest)).toThrow('catalog pin mismatch');
+    expect(() => inspectExecutionAdmissionV2Generation(generation2)).toThrow('path-bound successor');
+    expect(() => inspectExecutionAdmissionV2Generation({ ...generation3, retainedFloor: floor(terminalA) }))
+      .toThrow('at or after cutover');
+    expect(() => inspectExecutionAdmissionV2Generation({ ...generation3, archivePins: [pin1] })).toThrow('original archive content pins');
     const signingKeyFile = join(dir, 'key.json'), service = join(dir, 'service.json');
     seal(signingKeyFile, key.privateKey);
     seal(service, { port: servicePort, tls, db: generation3.db, signingKeyFile, stream, witnessId: roots.witnessId,
@@ -104,6 +118,9 @@ it.skipIf(process.platform === 'win32')('rotates through three physical database
     expect(await claimExecutionAdmission(claimProfile, claim(ADMISSION_SEGMENT_CAPACITY*2+1)))
       .toMatchObject({ disposition: 'new', receipt: { payload: { sequence: 1026 } } });
     await stop();
+    expect(verifyExecutionAdmissionV2Generation(generation3, catalog3.catalogDigest)).toMatchObject({
+      status: 'MatchedExternalPin', catalog: catalog3.catalog, verifiedHead: { sequence: 1026 },
+    });
     realServer = await startExecutionAdmissionService(service);
     expect((await claimExecutionAdmission(claimProfile, { ...earliest, executionId: randomUUID() })).disposition).toBe('historical');
   } finally {

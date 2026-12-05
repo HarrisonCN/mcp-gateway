@@ -135,3 +135,25 @@ not use the physical archive pins as a substitute for independent receipt
 anchoring. No independent archive-directory signing or cross-host fencing is asserted.
 After a successor has itself been frozen, retrying its predecessor's original
 activation command will refuse. It is not a query for the latest generation.
+
+### Offline generation catalog evidence
+
+For an existing path-bound successor, the internal
+`inspectExecutionAdmissionV2Generation` API replays the original signed migration,
+receipts and archive seals in a read-only transaction. It requires the caller's
+migration pin, complete archive pins and an independently retained receipt floor
+at or after cutover. It returns an **Observed** catalog that commits to the
+Admission root, path hash, exact cutover endpoint, local predecessor rotation
+metadata, and ordered archive content and signed seal digests. Hot signed appends
+do not change the catalog digest; the separately reported verified head can
+advance.
+
+`verifyExecutionAdmissionV2Generation` additionally requires an externally
+retained expected catalog digest. **MatchedExternalPin** means exact equality
+with that supplied digest; it does not mean this implementation checked the
+source of that digest, that this generation is the latest, or that a third party
+approved it. Do not derive the expected digest from the database under review.
+Keep the expected digest and current receipt floor in independent custody. An
+observed catalog is not an independent catalog authority, a rotation permission,
+or permission to dispatch. No wire protocol, activation sequence, writer rule
+or receipt capacity changes as part of this evidence API.
