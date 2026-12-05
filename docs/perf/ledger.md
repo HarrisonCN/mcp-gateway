@@ -180,3 +180,29 @@ measured benefit and functional/security equivalence justify them.
   sample size are maxima, and raw arrival traces are needed to measure
   delay before dispatch. Failed runs are diagnostic only. This is not a
   production saturation ceiling, optimization multiplier, or gate pass.
+
+**Rejected production candidate: cache the Admission V2 INSERT statement.**
+Local candidate `4471912a46c491d5ee5056c102e979ef2f9068c3` reused one
+statement on the already exclusive SQLite connection. Complexity is
+unchanged; it avoids preparing the same SQL per record, without moving
+transaction, signature or identity checks. Three counterbalanced pairs
+(A/B, B/A, A/B) used the same `bench/h1-admission-v2.mjs 512` driver,
+real signed V1 migration, 511 durable V2 commits per run, and subsequent
+signed replay and exact historical lookup assertions. It did not test a
+seal boundary or network load. All passed component assertions. All three
+baseline builds had the same Admission V2 output digest
+`86b735a8ceb981b74ea02b0990711afc45c9f51fdcd350eedefc239b7b8be9ff`;
+the baseline ledger-only change during pair 3 did not change the build.
+
+| Metric across runs | Baseline median | Candidate median |
+|---|---:|---:|
+| Claim wall time, 511 records | 1,026.03 ms | 1,090.11 ms |
+| Per-claim P50 | 1.765 ms | 1.754 ms |
+| Per-claim P99 | 4.753 ms | 6.597 ms |
+| Claim CPU (user + system) | 1,107.21 ms | 1,172.93 ms |
+| Peak process RSS | 189,948 KiB | 190,812 KiB |
+
+Candidate was faster in one of three paired wall results. These shared-host
+samples do not isolate causality or establish a confidence interval. There
+was no repeatable throughput gain; the candidate is not in this PR's
+production source. No broader security equivalence or E2E speedup claim.
