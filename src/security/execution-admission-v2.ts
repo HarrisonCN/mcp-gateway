@@ -214,6 +214,62 @@ function replay(db: SqliteDatabase, cfg: V2Store, extendingArchivePins = false):
   return state;
 }
 
+/**
+ * Read-only offline evidence for an existing path-bound successor. Its digest is stable
+ * across later signed appends, but not a proof of freshness or authority on its own.
+ */
+export function inspectExecutionAdmissionV2Generation(input: V2Store) {
+  const cfg = structuredClone(input);
+  digestHex.parse(cfg.expectedMigrationDigest);
+  const retained = executionAdmissionFloorV2.parse(cfg.retainedFloor);
+  if (executionAdmissionFloorV2.parse(cfg.migrationFloor).sequence > MAX_ADMISSIONS) {
+    throw new Error('Invalid V1 terminal sequence');
+  }
+  const { db, checkIdentity } = open(cfg.db, false, true);
+  try {
+    db.exec('BEGIN');
+    checkIdentity();
+    const state = replay(db, cfg);
+    const cutover = state.cutover;
+    if (cutover?.kind !== 'successor' || cutover.format !== 2 || cutover.destination !== hash(resolve(cfg.db))) {
+      throw new Error('Admission generation catalog requires its verified path-bound successor');
+    }
+    if (retained.sequence < cutover.endpoint.sequence) {
+      throw new Error('Admission generation catalog requires a retained floor at or after cutover');
+    }
+    const manifestDigests = state.manifestDigests.slice(0, cutover.archiveDigests.length);
+    if (manifestDigests.length !== cutover.archiveDigests.length) {
+      throw new Error('Admission generation catalog requires the complete signed archive prefix');
+    }
+    const catalog = {
+      format: 1 as const,
+      stream: state.migration.payload.stream,
+      admissionRoot: state.migration.payload.v1Root,
+      migrationDigest: state.migrationDigest,
+      generation: cutover.lineage?.generation ?? 1,
+      predecessorRotation: cutover.lineage?.predecessor ?? null,
+      predecessorArchiveDigests: cutover.lineage?.sourceArchiveDigests ?? [],
+      rotation: cutover.rotation,
+      destination: cutover.destination,
+      cutoverEndpoint: cutover.endpoint,
+      archives: cutover.archiveDigests.map((contentDigest, i) => ({ contentDigest, manifestDigest: manifestDigests[i]! })),
+    };
+    const catalogDigest = hash({ domain: 'sigilrail-admission-generation-catalog:v1', catalog });
+    const verifiedHead = { sequence: state.entries.length, digest: state.entries.at(-1)!.digest };
+    checkIdentity();
+    db.exec('COMMIT');
+    return { status: 'Observed' as const, catalog, catalogDigest, verifiedHead };
+  } finally { db.close(); }
+}
+
+/** Expected digest must have been retained outside the Admission host. Never learn it from this call. */
+export function verifyExecutionAdmissionV2Generation(input: V2Store, expectedCatalogDigest: string) {
+  const expected = digestHex.parse(expectedCatalogDigest);
+  const evidence = inspectExecutionAdmissionV2Generation(input);
+  if (evidence.catalogDigest !== expected) throw new Error('Admission generation catalog pin mismatch');
+  return { ...evidence, status: 'MatchedExternalPin' as const };
+}
+
 /** Offline extraction: copy the original signed seal and its records from a fully verified, quiescent V2 source. */
 export function readExecutionAdmissionV2Segment(cfg: V2Store, segment: number): DetachedAdmissionV2Segment {
   if (!Number.isSafeInteger(segment) || segment < 1 || segment > MAX_SEGMENTS || !cfg.expectedMigrationDigest) {
